@@ -6,19 +6,62 @@ const { toAdminIdList } = require("../../utils/checkPermission");
 const { getThreadInfoCached } = require("../../utils/threadInfo");
 const prefix = process.env.BOT_PREFIX;
 
-const STATS_PATH = path.join(__dirname, "../../../message_stats.json");
+const { getAllMessageStats, writeClusterStats } = require("../../utils/messageStats");
 
-function readStats() {
+function readStats(threadID = null) {
+  // 1. Ưu tiên đọc trực tiếp từ RAM của Worker Cụm đang phục vụ nhóm này
+  if (global.inMemoryMessageStats && typeof global.inMemoryMessageStats === "object") {
+    if (threadID) {
+      if (global.inMemoryMessageStats[threadID]) {
+        return global.inMemoryMessageStats;
+      }
+    } else {
+      return global.inMemoryMessageStats;
+    }
+  }
+
+  // 2. Nếu có hàm getAllMessageStats từ global hoặc module tiện ích
+  if (typeof global.getAllMessageStats === "function") {
+    const allStats = global.getAllMessageStats();
+    if (threadID && allStats[threadID]) {
+      if (global.inMemoryMessageStats && typeof global.inMemoryMessageStats === "object") {
+        global.inMemoryMessageStats[threadID] = allStats[threadID];
+      }
+    }
+    return allStats;
+  }
+
+  // 3. Fallback đọc và merge tất cả file cache/message_stats_cluster_*.json
   try {
-    if (!fs.existsSync(STATS_PATH)) return {};
-    return JSON.parse(fs.readFileSync(STATS_PATH, "utf8"));
+    return getAllMessageStats();
   } catch {
     return {};
   }
 }
 
-function writeStats(stats) {
-  fs.writeFileSync(STATS_PATH, JSON.stringify(stats, null, 2));
+function writeStats(stats, threadID = null) {
+  // 1. Cập nhật trực tiếp vào RAM của Worker Cụm hiện tại
+  if (global.inMemoryMessageStats && typeof global.inMemoryMessageStats === "object") {
+    if (threadID) {
+      if (stats[threadID]) {
+        global.inMemoryMessageStats[threadID] = stats[threadID];
+      } else {
+        delete global.inMemoryMessageStats[threadID];
+      }
+    } else {
+      Object.assign(global.inMemoryMessageStats, stats);
+    }
+  }
+
+  // 2. Đánh dấu dirty để worker flush hoặc gọi flush nếu có
+  if (typeof global.markStatsDirty === "function") {
+    global.markStatsDirty();
+  }
+
+  // 3. Ghi ngay vào tệp cụm tương ứng
+  const clusterId = global.currentClusterId || 1;
+  const toWrite = global.inMemoryMessageStats || stats;
+  writeClusterStats(clusterId, toWrite);
 }
 
 function toDateKeys(now = new Date()) {
@@ -351,7 +394,7 @@ module.exports = {
       const isBotAdmin = adminIDs.includes(botID);
       const canManageChecktt = isSenderAdmin || isSenderBotAdmin || isRenter;
 
-      const stats = readStats();
+      const stats = readStats(threadID);
       if (!stats[threadID]) stats[threadID] = {};
       const threadStats = stats[threadID];
       const rankedBase = buildRankList({ threadInfo, threadStats });
@@ -408,7 +451,7 @@ module.exports = {
         }
 
         stats[threadID] = {};
-        writeStats(stats);
+        writeStats(stats, threadID);
         return api.sendMessage(
           "✅ Đã reset dữ liệu tin nhắn của nhóm này.",
           threadID,
@@ -447,7 +490,7 @@ module.exports = {
           delete stats[threadID][uid];
         }
 
-        writeStats(stats);
+        writeStats(stats, threadID);
         return api.sendMessage(
           `🧹 Đã clear ${removedIDs.length} thành viên đã rời nhóm khỏi dữ liệu tương tác.`,
           threadID,
@@ -658,7 +701,7 @@ module.exports = {
           }
         }
 
-        writeStats(stats);
+        writeStats(stats, threadID);
 
         const failed_txt = failed > 0 ? ` | ❌${failed}` : "";
         const label = metricKey ? (period === 'ngay' ? 'hôm nay' : period === 'tuan' ? 'tuần' : 'tháng') : 'tổng';
@@ -1080,7 +1123,7 @@ module.exports = {
             );
           }
 
-          const stats = readStats();
+          const stats = readStats(threadID);
           if (!stats[threadID]) stats[threadID] = {};
 
           const metricKey = context.metricKey;
@@ -1157,7 +1200,7 @@ module.exports = {
             }
           }
 
-          writeStats(stats);
+          writeStats(stats, threadID);
 
           const failed_txt = failed > 0 ? ` | ❌${failed}` : "";
           return api.sendMessage(
@@ -1258,7 +1301,7 @@ module.exports = {
         );
       }
 
-      const stats = readStats();
+      const stats = readStats(threadID);
       if (!stats[threadID]) stats[threadID] = {};
 
       let kicked = 0;
@@ -1325,7 +1368,7 @@ module.exports = {
         }
       }
 
-      writeStats(stats);
+      writeStats(stats, threadID);
 
       let msg = `✅ Xử lý xong ${selectedTargets.length} mục.`;
       msg += `\n• Kick thành công: ${kicked}`;

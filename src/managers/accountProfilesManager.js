@@ -141,14 +141,40 @@ class AccountProfilesManager {
   }
 
   /**
-   * Kiểm tra xem Profile có đang bị dính Checkpoint/khóa nick hay không
+   * Kiểm tra xem Profile có đang bị dính Checkpoint/khóa nick hay không.
+   * Cơ chế tự động giải phóng:
+   * 1. Nếu file appstate mới hơn thời điểm checkpoint (đã cào lại cookie mới) -> Tự gỡ cờ.
+   * 2. Nếu đã hết thời gian giam (mặc định 1 tiếng = 3600000ms giống Block Spam) -> Tự gỡ cờ để cho phép xoay ca thử lại.
    */
-  isProfileCheckpointed(profileName) {
+  isProfileCheckpointed(profileName, maxHoldMs = 60 * 60 * 1000) {
     try {
       const cpPath = path.join(__dirname, '../../runtime/checkpoint_accounts.json');
       if (fs.existsSync(cpPath)) {
         const data = JSON.parse(fs.readFileSync(cpPath, 'utf8'));
         if (data && data[profileName]) {
+          const cpTime = data[profileName].checkpointAt ? new Date(data[profileName].checkpointAt).getTime() : 0;
+          const now = Date.now();
+
+          // 1. Kiểm tra nếu appstate của profile này đã được cập nhật mới hơn thời điểm checkpoint
+          const appstatePath = path.join(__dirname, '../../runtime/appstates', `appstate_${profileName}.json`);
+          if (fs.existsSync(appstatePath)) {
+            try {
+              const stat = fs.statSync(appstatePath);
+              if (stat.size > 50 && stat.mtimeMs > cpTime) {
+                console.log(`[✨] Profile "${profileName}" đã có file appstate mới hơn thời điểm checkpoint. Tự động gỡ cờ giam!`);
+                this.clearProfileCheckpoint(profileName);
+                return false;
+              }
+            } catch (e) {}
+          }
+
+          // 2. Nếu đã hết thời gian giam (TTL 1 tiếng) -> Cho phép xoay ca thử lại
+          if (now - cpTime > maxHoldMs) {
+            console.log(`[⏳] Profile "${profileName}" đã hết thời gian giam Checkpoint (1 tiếng). Tự động mở cờ để xoay ca thử lại!`);
+            this.clearProfileCheckpoint(profileName);
+            return false;
+          }
+
           return true;
         }
       }
@@ -184,6 +210,10 @@ class AccountProfilesManager {
           fs.writeFileSync(cpPath, JSON.stringify(data, null, 2), 'utf8');
         }
       }
+      execute(
+        `UPDATE profile_accounts SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE profile_name = ? AND status = 'checkpoint'`,
+        [profileName]
+      ).catch(() => {});
     } catch (e) {}
   }
 

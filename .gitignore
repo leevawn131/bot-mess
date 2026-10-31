@@ -23,6 +23,8 @@ youtube_cookies.txt
 /Horizon_Database/*
 !/Horizon_Database/A_README.md
 !/Horizon_Database/RandPass.json
+graphify-out/
+scratch/
 
 # ==========================================
 # 3. Database & SQLite Journal / Temp Files

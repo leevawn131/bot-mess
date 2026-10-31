@@ -143,7 +143,7 @@ function parseGraphQLRequests(resDataStr) {
                 list.push({ userID: String(node.id), name: node.name || 'Người dùng Facebook' });
             }
         }
-    } catch (e) {}
+    } catch (e) { }
     return list;
 }
 
@@ -202,6 +202,102 @@ function renderListMessage(requestsList, page) {
     return { msg, currentPage, totalPages };
 }
 
+/**
+ * Chấp nhận hoặc từ chối lời mời kết bạn qua GraphQL Comet chuẩn trích xuất từ file HAR
+ * @param {object} api 
+ * @param {string} targetUID UID người gửi lời mời
+ * @param {boolean} isAccept true để chấp nhận, false để từ chối
+ */
+async function executeFriendRequest(api, targetUID, isAccept) {
+    const botID = String(api.getCurrentUserID ? api.getCurrentUserID() : (global.data?.botID || global.botID || ""));
+    const friendlyName = isAccept ? "FriendingCometFriendRequestConfirmMutation" : "FriendingCometFriendRequestDeleteMutation";
+    const docId = isAccept ? "27351021931180810" : "27694540350183683";
+
+    const inputPayload = {
+        click_correlation_id: String(Date.now()),
+        click_proof_validation_result: JSON.stringify({ validated: true }),
+        friend_requester_id: String(targetUID),
+        friending_channel: "FRIENDS_HOME_REQUESTS",
+        actor_id: botID,
+        client_mutation_id: String(Math.floor(Math.random() * 10) + 1)
+    };
+
+    if (isAccept) {
+        inputPayload.warn_ack = false;
+    }
+
+    const variables = {
+        input: inputPayload,
+        scale: 1,
+        refresh_num: 0
+    };
+
+    if (isAccept) {
+        variables.should_fix_banner = true;
+    }
+
+    const form = {
+        fb_api_caller_class: "RelayModern",
+        fb_api_req_friendly_name: friendlyName,
+        variables: JSON.stringify(variables),
+        server_timestamps: true,
+        doc_id: docId
+    };
+
+    // 1. Gửi GraphQL Mutation chuẩn Comet qua api.httpPost
+    let graphqlErr = null;
+    try {
+        if (typeof api.httpPost === "function") {
+            const rawRes = await new Promise((resolve, reject) => {
+                api.httpPost("https://www.facebook.com/api/graphql/", form, (err, data) => {
+                    if (err) return reject(err);
+                    resolve(data);
+                });
+            });
+
+            let jsonStr = String(rawRes || "").trim();
+            if (jsonStr.startsWith("for (;;);")) {
+                jsonStr = jsonStr.substring(9).trim();
+            }
+
+            const parsed = JSON.parse(jsonStr);
+            if (parsed.errors && parsed.errors.length > 0) {
+                const errMsg = parsed.errors[0]?.message || JSON.stringify(parsed.errors[0]);
+                throw new Error(errMsg);
+            }
+
+            const resData = parsed.data || {};
+            if (isAccept && resData.friend_request_accept) {
+                return { success: true, data: resData.friend_request_accept };
+            }
+            if (!isAccept && resData.friend_request_delete) {
+                return { success: true, data: resData.friend_request_delete };
+            }
+            if (resData) {
+                return { success: true, data: resData };
+            }
+        }
+    } catch (e) {
+        graphqlErr = e;
+        console.error(`[request.js] GraphQL Mutation error for ${targetUID}:`, e?.message || e);
+    }
+
+    // 2. Dự phòng gọi api.handleFriendRequest nếu có
+    if (typeof api.handleFriendRequest === "function") {
+        return new Promise((resolve, reject) => {
+            api.handleFriendRequest(targetUID, isAccept, (err, res) => {
+                if (err) {
+                    return reject(graphqlErr || err);
+                }
+                resolve({ success: true, data: res });
+            });
+        });
+    }
+
+    if (graphqlErr) throw graphqlErr;
+    return { success: true };
+}
+
 module.exports = {
     name: "request",
     aliases: ["req", "lmkb", "friendrequest", "banbe", "kettban"],
@@ -249,7 +345,7 @@ module.exports = {
             }
 
             if (info?.messageID) {
-                try { api.unsendMessage(info.messageID); } catch (e) {}
+                try { api.unsendMessage(info.messageID); } catch (e) { }
             }
         });
     },
@@ -371,22 +467,25 @@ module.exports = {
 
             let apiErr = null;
             try {
-                await new Promise((resolve) => {
-                    api.handleFriendRequest(target.userID, isAccept, (err) => {
-                        if (err) apiErr = err;
-                        resolve();
-                    });
-                });
+                await executeFriendRequest(api, target.userID, isAccept);
             } catch (e) {
                 apiErr = e;
             }
 
             if (apiErr) {
                 failCount++;
-                console.error(`❌ Lỗi handleFriendRequest (${target.userID}):`, apiErr);
+                console.error(`❌ Lỗi xử lý lời mời kết bạn (${target.userID}):`, apiErr);
 
                 const errString = String(apiErr.error || apiErr.err || apiErr.message || apiErr).toLowerCase();
-                if (errString.includes("login") || errString.includes("logged out") || errString.includes("checkpoint") || errString.includes("1357004")) {
+                const isSessionDead = (
+                    errString.includes("logged out") ||
+                    errString.includes("checkpoint") ||
+                    errString.includes("1357004") ||
+                    errString.includes("login_approval") ||
+                    errString.includes("not logged in") ||
+                    (errString.includes("login") && !errString.includes("parseandchecklogin"))
+                );
+                if (isSessionDead) {
                     isLoggedOut = true;
                     api.sendMessage(`⛔ BỊ ĐĂNG XUẤT HOẶC PHIÊN ĐĂNG NHẬP HẾT HẠN!\n⚠️ Lỗi: ${errString}\n🛑 Tiến trình bị DỪNG NGAY LẬP TỨC (không bảo lưu tiến trình).`, threadID);
                     break;

@@ -11,18 +11,42 @@ async function ensurePTGSchema() {
   if (schemaPromise) return schemaPromise;
 
   schemaPromise = (async () => {
-    // 1. Bảng quản lý ID tài khoản Play Together
-    await execute(`
-      CREATE TABLE IF NOT EXISTS ptg_accounts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id VARCHAR(50) NOT NULL,
-        ptg_id VARCHAR(100) NOT NULL,
-        nickname VARCHAR(100) NULL,
-        server VARCHAR(20) DEFAULT 'vng',
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE(user_id, ptg_id)
-      )
-    `);
+    // 1. Bảng quản lý ID tài khoản Play Together (Riêng biệt cho từng nhóm chat)
+    const accCols = await execute(`PRAGMA table_info(ptg_accounts)`);
+    const hasThreadId = Array.isArray(accCols) && accCols.some(r => String(r.name).toLowerCase() === "thread_id");
+    if (Array.isArray(accCols) && accCols.length > 0 && !hasThreadId) {
+      await execute(`
+        CREATE TABLE IF NOT EXISTS ptg_accounts_v2 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          thread_id VARCHAR(50) NOT NULL,
+          user_id VARCHAR(50) NOT NULL,
+          ptg_id VARCHAR(100) NOT NULL,
+          nickname VARCHAR(100) NULL,
+          server VARCHAR(20) DEFAULT 'vng',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(thread_id, user_id, ptg_id)
+        )
+      `);
+      await execute(`
+        INSERT OR IGNORE INTO ptg_accounts_v2 (id, thread_id, user_id, ptg_id, nickname, server, created_at)
+        SELECT id, '1523319575522034', user_id, ptg_id, nickname, server, created_at FROM ptg_accounts
+      `);
+      await execute(`DROP TABLE ptg_accounts`);
+      await execute(`ALTER TABLE ptg_accounts_v2 RENAME TO ptg_accounts`);
+    } else {
+      await execute(`
+        CREATE TABLE IF NOT EXISTS ptg_accounts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          thread_id VARCHAR(50) NOT NULL,
+          user_id VARCHAR(50) NOT NULL,
+          ptg_id VARCHAR(100) NOT NULL,
+          nickname VARCHAR(100) NULL,
+          server VARCHAR(20) DEFAULT 'vng',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(thread_id, user_id, ptg_id)
+        )
+      `);
+    }
 
     // 2. Bảng lưu trữ Giftcode Play Together
     await execute(`
@@ -33,6 +57,7 @@ async function ensurePTGSchema() {
         status VARCHAR(20) DEFAULT 'active',
         expires_at VARCHAR(50) NULL,
         source VARCHAR(100) NULL,
+        is_notified INTEGER DEFAULT 0,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     `);
@@ -98,6 +123,12 @@ async function ensurePTGSchema() {
     await checkAndAddColumn("ptg_settings", "last_weather_sent", "VARCHAR(50) NULL");
     await checkAndAddColumn("ptg_settings", "last_seeds_sent", "VARCHAR(50) NULL");
     await checkAndAddColumn("ptg_settings", "last_nongcu_sent", "VARCHAR(50) NULL");
+    await checkAndAddColumn("ptg_giftcodes", "is_notified", "INTEGER DEFAULT 0");
+
+    // Đánh dấu các code hiện tại trong database là đã thông báo nếu chưa có giá trị
+    try {
+      await execute(`UPDATE ptg_giftcodes SET is_notified = 1 WHERE is_notified IS NULL`);
+    } catch (e) {}
 
 
 

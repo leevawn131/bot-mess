@@ -78,39 +78,41 @@ function getVNTime(date = new Date()) {
 }
 
 /**
- * Quản lý ID tài khoản Play Together của User
+ * Quản lý ID tài khoản Play Together riêng biệt cho từng Nhóm Chat (thread_id)
  */
-async function addPTGAccount(userId, ptgId, nickname = null, server = "vng") {
+async function addPTGAccount(threadId, userId, ptgId, nickname = null, server = "vng") {
   await ensurePTGSchema();
-  const cleanPtgId = String(ptgId || "").trim();
+  const cleanThreadId = String(threadId || "global").trim();
   const cleanUserId = String(userId || "").trim();
+  const cleanPtgId = String(ptgId || "").trim();
   if (!cleanPtgId || !cleanUserId) return { success: false, reason: "ID không hợp lệ" };
 
   try {
     await execute(
-      `INSERT INTO ptg_accounts (user_id, ptg_id, nickname, server) 
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(user_id, ptg_id) DO UPDATE SET nickname = excluded.nickname, server = excluded.server`,
-      [cleanUserId, cleanPtgId, nickname, server]
+      `INSERT INTO ptg_accounts (thread_id, user_id, ptg_id, nickname, server) 
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(thread_id, user_id, ptg_id) DO UPDATE SET nickname = excluded.nickname, server = excluded.server`,
+      [cleanThreadId, cleanUserId, cleanPtgId, nickname, server]
     );
-    return { success: true, ptgId: cleanPtgId, nickname };
+    return { success: true, ptgId: cleanPtgId, nickname, threadId: cleanThreadId };
   } catch (e) {
     return { success: false, reason: e.message };
   }
 }
 
 /**
- * Xóa ID tài khoản Play Together
+ * Xóa ID tài khoản Play Together trong Nhóm hiện tại
  */
-async function delPTGAccount(userId, ptgId) {
+async function delPTGAccount(threadId, userId, ptgId) {
   await ensurePTGSchema();
-  const cleanPtgId = String(ptgId || "").trim();
+  const cleanThreadId = String(threadId || "global").trim();
   const cleanUserId = String(userId || "").trim();
+  const cleanPtgId = String(ptgId || "").trim();
 
   try {
     const res = await execute(
-      `DELETE FROM ptg_accounts WHERE user_id = ? AND ptg_id = ?`,
-      [cleanUserId, cleanPtgId]
+      `DELETE FROM ptg_accounts WHERE thread_id = ? AND user_id = ? AND ptg_id = ?`,
+      [cleanThreadId, cleanUserId, cleanPtgId]
     );
     return { success: res && (res.affectedRows > 0 || res.changes > 0) };
   } catch (e) {
@@ -119,14 +121,16 @@ async function delPTGAccount(userId, ptgId) {
 }
 
 /**
- * Lấy danh sách ID tài khoản của 1 User
+ * Lấy danh sách ID tài khoản của 1 User trong Nhóm chat cụ thể
  */
-async function getAccountsByUser(userId) {
+async function getAccountsByUser(threadId, userId) {
   await ensurePTGSchema();
+  const cleanThreadId = String(threadId || "global").trim();
+  const cleanUserId = String(userId || "").trim();
   try {
     const rows = await execute(
-      `SELECT * FROM ptg_accounts WHERE user_id = ? ORDER BY id DESC`,
-      [String(userId)]
+      `SELECT * FROM ptg_accounts WHERE thread_id = ? AND user_id = ? ORDER BY id DESC`,
+      [cleanThreadId, cleanUserId]
     );
     return Array.isArray(rows) ? rows : [];
   } catch (e) {
@@ -165,8 +169,8 @@ async function syncGiftcodesFromWeb() {
 
   for (const item of realCodes) {
     await execute(
-      `INSERT INTO ptg_giftcodes (code, description, status, expires_at, source)
-       VALUES (?, ?, 'active', ?, 'Web Crawler')
+      `INSERT INTO ptg_giftcodes (code, description, status, expires_at, source, is_notified)
+       VALUES (?, ?, 'active', ?, 'Web Crawler', 1)
        ON CONFLICT(code) DO UPDATE SET
          description = excluded.description,
          status = excluded.status,
@@ -277,10 +281,10 @@ async function redeemPTGCode(roleId, code, serverId = "2") {
 }
 
 /**
- * Tự động nhập 1 mã code cho tất cả tài khoản của 1 User
+ * Tự động nhập 1 mã code cho tất cả tài khoản của 1 User trong Nhóm
  */
-async function autoRedeemCodeForUser(userId, code) {
-  const accounts = await getAccountsByUser(userId);
+async function autoRedeemCodeForUser(threadId, userId, code) {
+  const accounts = await getAccountsByUser(threadId, userId);
   if (!accounts || accounts.length === 0) {
     return { hasAccounts: false, results: [] };
   }
@@ -298,10 +302,10 @@ async function autoRedeemCodeForUser(userId, code) {
 }
 
 /**
- * Tự động nhập TẤT CẢ mã code đang còn hạn trong kho cho tất cả tài khoản của User
+ * Tự động nhập TẤT CẢ mã code đang còn hạn trong kho cho tất cả tài khoản của User trong Nhóm
  */
-async function autoRedeemAllCodesForUser(userId) {
-  const accounts = await getAccountsByUser(userId);
+async function autoRedeemAllCodesForUser(threadId, userId) {
+  const accounts = await getAccountsByUser(threadId, userId);
   if (!accounts || accounts.length === 0) {
     return { hasAccounts: false, results: [] };
   }
@@ -327,9 +331,9 @@ async function autoRedeemAllCodesForUser(userId) {
 }
 
 /**
- * Thêm Giftcode mới vào kho
+ * Thêm Giftcode mới vào kho và tự động phát sóng thông báo lên các nhóm nếu có api
  */
-async function addGiftcode(code, description = "Quà tặng Play Together", source = "User") {
+async function addGiftcode(code, description = "Quà tặng Play Together", source = "User", api = null) {
   await ensurePTGSchema();
   const cleanCode = String(code || "").trim().toUpperCase();
   if (!cleanCode || cleanCode.length < 3) return { success: false, reason: "Mã code không hợp lệ" };
@@ -341,9 +345,16 @@ async function addGiftcode(code, description = "Quà tặng Play Together", sour
     }
 
     await execute(
-      `INSERT INTO ptg_giftcodes (code, description, status, source) VALUES (?, ?, 'active', ?)`,
+      `INSERT INTO ptg_giftcodes (code, description, status, source, is_notified) VALUES (?, ?, 'active', ?, 0)`,
       [cleanCode, description, source]
     );
+
+    const newGift = { code: cleanCode, description, source };
+    const targetApi = api || (global.client && global.client.api ? global.client.api : null);
+    if (targetApi) {
+      broadcastNewGiftcode(targetApi, newGift).catch(e => console.error("[PTG] Lỗi broadcast code mới:", e.message));
+    }
+
     return { success: true, code: cleanCode };
   } catch (e) {
     return { success: false, reason: e.message };
@@ -446,6 +457,127 @@ async function getAllSubscribedThreads() {
   }
 }
 
+/**
+ * Lấy các Giftcode active chưa được gửi thông báo đến các nhóm
+ */
+async function getUnnotifiedGiftcodes() {
+  await ensurePTGSchema();
+  try {
+    const rows = await execute(
+      `SELECT * FROM ptg_giftcodes WHERE status = 'active' AND (is_notified = 0 OR is_notified IS NULL) ORDER BY id ASC`
+    );
+    return Array.isArray(rows) ? rows : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+/**
+ * Phát sóng thông báo Giftcode mới tới tất cả các Box/Nhóm đã BẬT notify_code = 1
+ */
+async function broadcastNewGiftcode(api, giftcode) {
+  if (!api || !giftcode || !giftcode.code) return 0;
+  await ensurePTGSchema();
+
+  try {
+    const subscribed = await execute(`SELECT thread_id FROM ptg_settings WHERE notify_code = 1`);
+    if (!Array.isArray(subscribed) || subscribed.length === 0) {
+      await execute(`UPDATE ptg_giftcodes SET is_notified = 1 WHERE code = ?`, [giftcode.code]);
+      return 0;
+    }
+
+    const desc = giftcode.description ? `\n💎 Phần thưởng: ${giftcode.description}` : "";
+    const exp = giftcode.expires_at ? `\n⏰ Thời hạn: ${giftcode.expires_at}` : "";
+    const msg = `🎁 PLAY TOGETHER • THÔNG BÁO GIFTCODE MỚI!\n${SEPARATOR}\n🔑 Mã quà: ${giftcode.code}${desc}${exp}\n${SEPARATOR}\n👉 Thành viên đã lưu ID tài khoản có thể nhập nhanh bằng:\n!ptg code ${giftcode.code}\n🔗 Hoặc mở nhận 1-chạm vào hòm thư:\nplaytogether://coupon?code=${giftcode.code}`;
+
+    let sentCount = 0;
+    for (const item of subscribed) {
+      const tid = String(item.thread_id || "");
+      if (!tid || tid.startsWith("test_")) continue;
+      try {
+        await new Promise((resolve) => {
+          api.sendMessage(msg, tid, (err) => {
+            if (!err) sentCount++;
+            resolve();
+          });
+        });
+        // Giãn cách 400ms giữa các nhóm để tránh rate-limit
+        await new Promise((r) => setTimeout(r, 400));
+      } catch (sendErr) {
+        console.error(`[PTG Notify] Gửi thông báo đến nhóm ${tid} thất bại:`, sendErr.message);
+      }
+    }
+
+    await execute(`UPDATE ptg_giftcodes SET is_notified = 1 WHERE code = ?`, [giftcode.code]);
+    return sentCount;
+  } catch (e) {
+    console.error("[PTG Notify] Lỗi khi broadcast giftcode:", e.message);
+    return 0;
+  }
+}
+
+const { fetchLatestPTGCodesFromWeb } = require("./ptgCrawler");
+
+/**
+ * Cào mã mới từ web và đồng bộ vào database.
+ * Nếu phát hiện mã mới thật sự (<= 3 mã), tự động broadcast thông báo tới các nhóm bật notify.
+ */
+async function crawlAndSyncGiftcodes(api = null) {
+  await ensurePTGSchema();
+  const crawlResult = await fetchLatestPTGCodesFromWeb();
+  if (!crawlResult.success || !Array.isArray(crawlResult.codes) || crawlResult.codes.length === 0) {
+    return { success: false, reason: crawlResult.reason || "Không tìm thấy mã nào từ nguồn cào", addedCount: 0, newCodes: [] };
+  }
+
+  const newCodes = [];
+  try {
+    for (const item of crawlResult.codes) {
+      const existing = await execute(`SELECT id FROM ptg_giftcodes WHERE code = ?`, [item.code]);
+      if (!existing || existing.length === 0) {
+        newCodes.push(item);
+      }
+    }
+
+    if (newCodes.length === 0) {
+      return { success: true, totalScraped: crawlResult.total, addedCount: 0, newCodes: [] };
+    }
+
+    // Nếu số lượng code mới quá lớn (> 3 mã, thường xảy ra trong lần đầu nạp kho từ web)
+    // Đánh dấu is_notified = 1 để tránh spam hàng chục tin nhắn dồn dập vào nhóm
+    const shouldBroadcast = newCodes.length <= 3;
+    const initialNotifiedState = shouldBroadcast ? 0 : 1;
+
+    for (const item of newCodes) {
+      await execute(
+        `INSERT INTO ptg_giftcodes (code, description, status, source, is_notified)
+         VALUES (?, ?, 'active', 'CellphoneS Crawler', ?)`,
+        [item.code, item.description, initialNotifiedState]
+      );
+    }
+
+    const targetApi = api || (global.client && global.client.api ? global.client.api : null);
+
+    // Nếu là các mã mới thực sự vừa phát hành (<= 3 mã) và có api -> Broadcast ngay lập tức!
+    if (shouldBroadcast && targetApi) {
+      for (const gift of newCodes) {
+        broadcastNewGiftcode(targetApi, gift).catch(e => console.error("[PTG Crawler] Lỗi broadcast mã cào mới:", e.message));
+        await new Promise(r => setTimeout(r, 800));
+      }
+    }
+
+    return {
+      success: true,
+      totalScraped: crawlResult.total,
+      addedCount: newCodes.length,
+      newCodes: newCodes.map(c => c.code),
+      broadcasted: shouldBroadcast
+    };
+  } catch (e) {
+    console.error("❌ [PTG Helper] Lỗi trong quá trình đồng bộ code cào:", e.message);
+    return { success: false, reason: e.message, addedCount: 0, newCodes: [] };
+  }
+}
+
 module.exports = {
   SEPARATOR,
   getVNTime,
@@ -455,11 +587,14 @@ module.exports = {
   getAccountsByUser,
   getAllAccounts,
   getActiveGiftcodes,
+  getUnnotifiedGiftcodes,
   syncGiftcodesFromWeb,
+  crawlAndSyncGiftcodes,
   redeemPTGCode,
   autoRedeemCodeForUser,
   autoRedeemAllCodesForUser,
   addGiftcode,
+  broadcastNewGiftcode,
   extractGiftcodesFromText,
   getThreadSettings,
   updateThreadSettings,

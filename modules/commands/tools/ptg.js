@@ -9,7 +9,7 @@ const {
   autoRedeemCodeForUser,
   autoRedeemAllCodesForUser,
   addGiftcode,
-  extractGiftcodesFromText,
+  crawlAndSyncGiftcodes,
   getThreadSettings,
   updateThreadSettings
 } = require("../../utils/ptgHelper");
@@ -23,13 +23,19 @@ module.exports = {
   aliases: ["codeptg", "playtogether"],
   category: "tools",
   description: "Bộ công cụ hỗ trợ game Play Together: Quản lý ID tài khoản & Nhập Giftcode tự động",
-  usage: `\n{prefix}ptg → Xem menu hướng dẫn\n{prefix}ptg list → Xem danh sách ID tài khoản PTG đã lưu\n{prefix}ptg add <id> → Lưu ID tài khoản PTG (tự động lấy tên nhân vật)\n{prefix}ptg del <id> → Xóa ID tài khoản đã lưu\n{prefix}ptg code [giftcode/all] → Tra cứu hoặc nhập giftcode cho các tài khoản\n{prefix}ptg addcode <code> [quà] → Thêm giftcode mới vào bot\n{prefix}ptg notify [on/off] → Bật/tắt tự động bắt giftcode cho nhóm`,
+  usage: `\n{prefix}ptg → Xem menu hướng dẫn\n{prefix}ptg list → Xem danh sách ID tài khoản PTG đã lưu\n{prefix}ptg add <id> → Lưu ID tài khoản PTG (tự động lấy tên nhân vật)\n{prefix}ptg del <id> → Xóa ID tài khoản đã lưu\n{prefix}ptg code [giftcode/all] → Tra cứu hoặc nhập giftcode cho các tài khoản\n{prefix}ptg addcode <code> [quà] → Thêm giftcode mới & thông báo đến các nhóm\n{prefix}ptg notify [on/off/test] → Bật/tắt/thử nghiệm nhận thông báo Giftcode mới cho nhóm\n{prefix}ptg sync → Tự động cào và đồng bộ Giftcode mới từ internet`,
   permission: 0,
   cooldowns: 2,
 
   execute: async ({ api, event, args, config }) => {
     const { threadID, messageID, senderID } = event;
     const prefix = config?.prefix || "!";
+
+    // Đảm bảo client lưu api instance cho scheduler
+    if (api && (!global.client || !global.client.api)) {
+      if (!global.client) global.client = {};
+      global.client.api = api;
+    }
 
     // Cooldown 2s
     const cd = checkCooldown({ command: "ptg", key: senderID, durationMs: 2000 });
@@ -39,24 +45,24 @@ module.exports = {
 
     const sub = String(args[0] || "").trim().toLowerCase();
 
-    // 1. LỆNH LIST: Xem danh sách ID đã nhập
+    // 1. LỆNH LIST: Xem danh sách ID đã nhập cho nhóm hiện tại
     if (sub === "list") {
-      const userAccounts = await getAccountsByUser(senderID);
+      const userAccounts = await getAccountsByUser(threadID, senderID);
 
       if (userAccounts.length === 0) {
         return api.sendMessage(
-          `🎮 TÀI KHOẢN PLAY TOGETHER\n${SEPARATOR}\n❌ Bạn chưa lưu tài khoản Play Together nào!\n💡 Dùng lệnh: ${prefix}ptg add <ID_Game> để thêm tài khoản.`,
+          `🎮 TÀI KHOẢN PLAY TOGETHER\n${SEPARATOR}\n❌ Bạn chưa lưu tài khoản Play Together nào trong nhóm này!\n💡 Dùng lệnh: ${prefix}ptg add <ID_Game> để thêm tài khoản cho nhóm.`,
           threadID,
           messageID
         );
       }
 
-      let msg = `🎮 DANH SÁCH TÀI KHOẢN PLAY TOGETHER\n${SEPARATOR}\n📦 Đã liên kết: ${userAccounts.length} tài khoản\n${SEPARATOR}\n`;
+      let msg = `🎮 DANH SÁCH TÀI KHOẢN PLAY TOGETHER (NHÓM HIỆN TẠI)\n${SEPARATOR}\n📦 Đã liên kết: ${userAccounts.length} tài khoản trong nhóm\n${SEPARATOR}\n`;
       userAccounts.forEach((acc, index) => {
         const ptgName = acc.nickname ? `🎮 ${acc.nickname}` : `🎮 Chưa đặt tên`;
         msg += `${index + 1}. ${ptgName} (ID: ${acc.ptg_id})\n`;
       });
-      msg += `${SEPARATOR}\n💡 Reply (phản hồi) số thứ tự (hoặc "del <số>") để xóa nhanh ID!`;
+      msg += `${SEPARATOR}\n💡 Reply (phản hồi) số thứ tự (hoặc "del <số>") để xóa nhanh ID khỏi nhóm!`;
 
       return api.sendMessage(msg, threadID, (err, info) => {
         if (!err && info?.messageID) {
@@ -66,6 +72,7 @@ module.exports = {
             name: "ptg",
             messageID: info.messageID,
             author: senderID,
+            threadID: threadID,
             type: "list_reply",
             accounts: userAccounts
           });
@@ -73,7 +80,7 @@ module.exports = {
       }, messageID);
     }
 
-    // 2. LỆNH ADD: Thêm ID tài khoản (Tự động tra cứu tên nhân vật qua API VNG)
+    // 2. LỆNH ADD: Thêm ID tài khoản cho nhóm hiện tại (Tự động tra cứu tên nhân vật qua API VNG)
     if (sub === "add") {
       const ptgId = args[1];
       if (!ptgId) {
@@ -94,12 +101,12 @@ module.exports = {
         }
       }
 
-      const res = await addPTGAccount(senderID, ptgId, nickname, "vng");
+      const res = await addPTGAccount(threadID, senderID, ptgId, nickname, "vng");
 
       if (res.success) {
         const ptgNameLine = nickname ? `🎮 Tên Ingame: ${nickname}\n` : "";
         return api.sendMessage(
-          `✅ Đã lưu thành công tài khoản Play Together!\n${SEPARATOR}\n${ptgNameLine}🆔 ID Game: ${res.ptgId}\n${SEPARATOR}\n💡 Dùng ${prefix}ptg list để xem lại danh sách.`,
+          `✅ Đã lưu thành công tài khoản Play Together cho nhóm này!\n${SEPARATOR}\n${ptgNameLine}🆔 ID Game: ${res.ptgId}\n${SEPARATOR}\n💡 Dùng ${prefix}ptg list để xem lại danh sách trong nhóm.`,
           threadID,
           messageID
         );
@@ -108,7 +115,7 @@ module.exports = {
       }
     }
 
-    // 3. LỆNH DEL: Xóa ID tài khoản
+    // 3. LỆNH DEL: Xóa ID tài khoản khỏi nhóm hiện tại
     if (sub === "del" || sub === "delete" || sub === "remove") {
       const ptgId = args[1];
       if (!ptgId) {
@@ -119,11 +126,11 @@ module.exports = {
         );
       }
 
-      const res = await delPTGAccount(senderID, ptgId);
+      const res = await delPTGAccount(threadID, senderID, ptgId);
       if (res.success) {
-        return api.sendMessage(`✅ Đã xóa thành công tài khoản ID "${ptgId}" khỏi danh sách.`, threadID, messageID);
+        return api.sendMessage(`✅ Đã xóa thành công tài khoản ID "${ptgId}" khỏi nhóm này.`, threadID, messageID);
       } else {
-        return api.sendMessage(`❌ Không tìm thấy tài khoản ID "${ptgId}" trong danh sách của bạn.`, threadID, messageID);
+        return api.sendMessage(`❌ Không tìm thấy tài khoản ID "${ptgId}" trong danh sách của nhóm này.`, threadID, messageID);
       }
     }
 
@@ -152,20 +159,20 @@ module.exports = {
         return api.sendMessage(msg.trim(), threadID, messageID);
       }
 
-      // Nhập TẤT CẢ giftcode cho tài khoản
+      // Nhập TẤT CẢ giftcode cho tài khoản trong nhóm
       if (inputCode.toLowerCase() === "all" || inputCode.toLowerCase() === "nhapall") {
-        const userAccounts = await getAccountsByUser(senderID);
+        const userAccounts = await getAccountsByUser(threadID, senderID);
         if (userAccounts.length === 0) {
           return api.sendMessage(
-            `❌ Bạn chưa lưu tài khoản Play Together nào!\n💡 Dùng lệnh: ${prefix}ptg add <ID_Game> để thêm tài khoản trước.`,
+            `❌ Bạn chưa lưu tài khoản Play Together nào trong nhóm này!\n💡 Dùng lệnh: ${prefix}ptg add <ID_Game> để thêm tài khoản trước.`,
             threadID,
             messageID
           );
         }
 
-        api.sendMessage(`⏳ Đang tự động nhập tất cả Giftcode cho ${userAccounts.length} tài khoản của bạn...`, threadID);
-        const res = await autoRedeemAllCodesForUser(senderID);
-        let msg = `🎁 KẾT QUẢ NHẬP TẤT CẢ GIFTCODE\n${SEPARATOR}\n`;
+        api.sendMessage(`⏳ Đang tự động nhập tất cả Giftcode cho ${userAccounts.length} tài khoản trong nhóm của bạn...`, threadID);
+        const res = await autoRedeemAllCodesForUser(threadID, senderID);
+        let msg = `🎁 KẾT QUẢ NHẬP TẤT CẢ GIFTCODE (NHÓM HIỆN TẠI)\n${SEPARATOR}\n`;
 
         for (const item of res.summary || []) {
           const accName = item.account.nickname ? `🎮 ${item.account.nickname}` : `🆔 ID: ${item.account.ptg_id}`;
@@ -180,19 +187,19 @@ module.exports = {
         return api.sendMessage(msg.trim(), threadID, messageID);
       }
 
-      // Nhập 1 giftcode cụ thể cho tài khoản
+      // Nhập 1 giftcode cụ thể cho tài khoản trong nhóm
       const cleanCode = inputCode.trim().toUpperCase();
-      const userAccounts = await getAccountsByUser(senderID);
+      const userAccounts = await getAccountsByUser(threadID, senderID);
 
       if (userAccounts.length === 0) {
         return api.sendMessage(
-          `🎁 PLAY TOGETHER • GIFTCODE\n${SEPARATOR}\n🔑 Mã quà: ${cleanCode}\n⚠️ Bạn chưa lưu ID tài khoản nào (${prefix}ptg add <ID>)\n${SEPARATOR}\n🔗 Mở nhận 1-chạm:\nplaytogether://coupon?code=${cleanCode}\n🌐 Web VNG:\nhttps://levelup.vnggames.com/`,
+          `🎁 PLAY TOGETHER • GIFTCODE\n${SEPARATOR}\n🔑 Mã quà: ${cleanCode}\n⚠️ Bạn chưa lưu ID tài khoản nào trong nhóm này (${prefix}ptg add <ID>)\n${SEPARATOR}\n🔗 Mở nhận 1-chạm:\nplaytogether://coupon?code=${cleanCode}\n🌐 Web VNG:\nhttps://levelup.vnggames.com/`,
           threadID,
           messageID
         );
       }
 
-      const redeemRes = await autoRedeemCodeForUser(senderID, cleanCode);
+      const redeemRes = await autoRedeemCodeForUser(threadID, senderID, cleanCode);
       let msg = `🎁 KẾT QUẢ NHẬP GIFTCODE\n${SEPARATOR}\n🔑 Mã quà: ${cleanCode}\n${SEPARATOR}\n`;
       for (const r of redeemRes.results) {
         const accName = r.account.nickname ? `🎮 ${r.account.nickname}` : `🆔 ID: ${r.account.ptg_id}`;
@@ -204,7 +211,7 @@ module.exports = {
       return api.sendMessage(msg.trim(), threadID, messageID);
     }
 
-    // 5. LỆNH ADDCODE: Thêm giftcode mới vào kho bot
+    // 5. LỆNH ADDCODE: Thêm giftcode mới vào kho bot & phát sóng thông báo đến các nhóm đã bật notify
     if (sub === "addcode") {
       const code = args[1];
       if (!code) {
@@ -216,11 +223,11 @@ module.exports = {
       }
 
       const desc = args.slice(2).join(" ").trim() || "Quà tặng Play Together";
-      const res = await addGiftcode(code, desc, `Player`);
+      const res = await addGiftcode(code, desc, `Player`, api);
 
       if (res.success) {
         return api.sendMessage(
-          `✅ Đã thêm Giftcode mới vào hệ thống!\n${SEPARATOR}\n🔑 Mã: ${res.code}\n💎 Phần thưởng: ${desc}\n💡 Các thành viên trong nhóm có thể dùng: ${prefix}ptg code ${res.code}`,
+          `✅ Đã thêm Giftcode mới vào hệ thống và phát sóng thông báo đến các nhóm đang bật notify!\n${SEPARATOR}\n🔑 Mã: ${res.code}\n💎 Phần thưởng: ${desc}\n💡 Các thành viên trong nhóm có thể nhập ngay bằng: ${prefix}ptg code ${res.code}`,
           threadID,
           messageID
         );
@@ -231,37 +238,76 @@ module.exports = {
       }
     }
 
-    // 6. LỆNH NOTIFY: Bật / tắt thông báo tự động bắt Giftcode
+    // 6. LỆNH NOTIFY: Bật / tắt nhận thông báo khi có Giftcode mới
     if (sub === "notify" || sub === "thongbao") {
       const status = String(args[1] || "").toLowerCase();
 
       if (!status) {
         const cur = await getThreadSettings(threadID);
         const st = cur.notify_code ? "🟢 BẬT" : "🔴 TẮT";
-        const notifyMsg = `🔔 CẤU HÌNH THÔNG BÁO PLAY TOGETHER\n${SEPARATOR}\n🎁 Tự động bắt giftcode: ${st}\n${SEPARATOR}\n👉 Cú pháp: ${prefix}ptg notify on (hoặc off)`;
+        const notifyMsg = `🔔 CẤU HÌNH THÔNG BÁO PLAY TOGETHER\n${SEPARATOR}\n🎁 Nhận thông báo Giftcode mới: ${st}\n${SEPARATOR}\n👉 Cú pháp:\n• ${prefix}ptg notify on ➔ Bật nhận thông báo\n• ${prefix}ptg notify off ➔ Tắt thông báo\n• ${prefix}ptg notify test ➔ Thử gửi thông báo mẫu lên nhóm\n${SEPARATOR}\n💡 Khi có Giftcode mới được thêm hoặc phát hành, bot sẽ tự động gửi tin nhắn báo vào các nhóm đang BẬT.`;
 
         return api.sendMessage(notifyMsg, threadID, messageID);
+      }
+
+      // Thử nghiệm thông báo lên nhóm
+      if (status === "test" || status === "thu" || status === "check") {
+        const testMsg = `🎁 PLAY TOGETHER • THÔNG BÁO THỬ NGHIỆM\n${SEPARATOR}\n🔔 Tính năng thông báo Giftcode mới đang hoạt động bình thường trên nhóm này!\n${SEPARATOR}\n💡 Khi phát hiện hoặc có thành viên đóng góp Giftcode mới, bot sẽ tự động gửi tin nhắn kèm link 1-chạm vào đây.`;
+        return api.sendMessage(testMsg, threadID, messageID);
       }
 
       const isEnable = status === "on" || status === "1" || status === "bat" || status === "bật";
       const isDisable = status === "off" || status === "0" || status === "tat" || status === "tắt";
 
       if (!isEnable && !isDisable) {
-        return api.sendMessage(`❌ Trạng thái không hợp lệ! Vui lòng chọn "on" hoặc "off".\nVí dụ: ${prefix}ptg notify on`, threadID, messageID);
+        return api.sendMessage(
+          `❌ Trạng thái không hợp lệ! Vui lòng chọn "on", "off" hoặc "test".\nVí dụ: ${prefix}ptg notify on`,
+          threadID,
+          messageID
+        );
       }
 
       await updateThreadSettings(threadID, { notify_code: isEnable ? 1 : 0 });
       const textStatus = isEnable ? "BẬT" : "TẮT";
 
       return api.sendMessage(
-        `✅ Đã ${textStatus} tính năng tự động nhận diện Giftcode cho nhóm này!`,
+        `✅ Đã ${textStatus} nhận thông báo khi có Giftcode Play Together mới cho nhóm này!\n💡 ${isEnable ? "Nhóm sẽ tự động nhận được tin nhắn mỗi khi có Giftcode mới." : "Nhóm sẽ không nhận tin nhắn tự động khi có Giftcode mới nữa."}`,
         threadID,
         messageID
       );
     }
 
+    // 7. LỆNH SYNC / CRAWL: Tự động cào mã mới từ internet
+    if (sub === "sync" || sub === "crawl" || sub === "cao") {
+      api.sendMessage("🔍 Đang tiến hành quét và cào Giftcode Play Together mới nhất từ internet...", threadID);
+      const res = await crawlAndSyncGiftcodes(api);
+
+      if (!res.success) {
+        return api.sendMessage(`❌ Đồng bộ thất bại: ${res.reason || "Lỗi không xác định"}`, threadID, messageID);
+      }
+
+      let msg = `🎁 KẾT QUẢ ĐỒNG BỘ GIFTCODE TỰ ĐỘNG\n${SEPARATOR}\n`;
+      msg += `🌐 Nguồn cào: CellphoneS Sforum\n`;
+      msg += `📦 Tổng số mã tìm thấy trên web: ${res.totalScraped}\n`;
+
+      if (res.addedCount > 0) {
+        msg += `✨ Đã thêm mới vào hệ thống: ${res.addedCount} mã:\n`;
+        res.newCodes.forEach((code, idx) => {
+          msg += `   ${idx + 1}. 🔑 ${code}\n`;
+        });
+        if (res.broadcasted) {
+          msg += `📢 Đã tự động phát sóng thông báo mã mới tới các nhóm chat!\n`;
+        }
+      } else {
+        msg += `✅ Toàn bộ mã trên web đã có sẵn trong kho, không có mã mới phát hành thêm.\n`;
+      }
+      msg += `${SEPARATOR}\n💡 Dùng ${prefix}ptg code để xem danh sách mã quà còn hạn.`;
+
+      return api.sendMessage(msg.trim(), threadID, messageID);
+    }
+
     // MENU HƯỚNG DẪN MẶC ĐỊNH
-    const menuMsg = `🎮 HỖ TRỢ PLAY TOGETHER • GIFTCODE\n${SEPARATOR}\n1. ${prefix}ptg list → Danh sách ID tài khoản đã lưu\n2. ${prefix}ptg add <ID> → Thêm ID (tự lấy tên nhân vật)\n3. ${prefix}ptg del <ID> → Xóa ID tài khoản\n4. ${prefix}ptg code → Xem danh sách Giftcode còn hạn\n5. ${prefix}ptg code all → Tự động nhập tất cả Code vào game\n6. ${prefix}ptg addcode <Mã> → Đóng góp Giftcode mới\n7. ${prefix}ptg notify on/off → Bật/tắt tự bắt Giftcode\n${SEPARATOR}\n💡 Reply (phản hồi) số từ 1 đến 5 để thao tác nhanh!`;
+    const menuMsg = `🎮 HỖ TRỢ PLAY TOGETHER • GIFTCODE\n${SEPARATOR}\n1. ${prefix}ptg list → Danh sách ID tài khoản đã lưu\n2. ${prefix}ptg add <ID> → Thêm ID (tự lấy tên nhân vật)\n3. ${prefix}ptg del <ID> → Xóa ID tài khoản\n4. ${prefix}ptg code → Xem danh sách Giftcode còn hạn\n5. ${prefix}ptg code all → Tự động nhập tất cả Code vào game\n6. ${prefix}ptg addcode <Mã> → Đóng góp Giftcode mới\n7. ${prefix}ptg notify on/off → Bật/tắt nhận thông báo Giftcode mới\n8. ${prefix}ptg sync → Quét và cập nhật Giftcode mới từ internet\n${SEPARATOR}\n💡 Reply (phản hồi) số từ 1 đến 5 hoặc 8 để thao tác nhanh!`;
 
     return api.sendMessage(menuMsg, threadID, (err, info) => {
       if (!err && info?.messageID) {
@@ -275,48 +321,6 @@ module.exports = {
         });
       }
     }, messageID);
-  },
-
-  // Tự động nhận diện Giftcode từ các tin nhắn trong nhóm
-  handleEvent: async ({ api, event, config }) => {
-    const { threadID, messageID, senderID, body } = event;
-    if (!body || typeof body !== "string" || senderID === api.getCurrentUserID()) return;
-
-    // Không bắt nếu tin nhắn bắt đầu bằng prefix lệnh
-    const prefix = config?.prefix || "!";
-    if (body.startsWith(prefix)) return;
-
-    // Quét phát hiện giftcode PTG
-    const extractedCodes = extractGiftcodesFromText(body);
-    if (extractedCodes.length === 0) return;
-
-    const settings = await getThreadSettings(threadID);
-    if (settings.notify_code === 0) return;
-
-    for (const code of extractedCodes) {
-      // Thêm vào database nếu là code mới
-      await addGiftcode(code, "Tự động phát hiện từ nhóm", `Thread ${threadID}`);
-
-      // Lấy danh sách ID đã lưu của người gửi để tự động nhập
-      const userAccounts = await getAccountsByUser(senderID);
-      let redeemInfo = "";
-
-      if (userAccounts.length > 0) {
-        const redeemRes = await autoRedeemCodeForUser(senderID, code);
-        redeemInfo += `🚀 Kết quả tự động nhập quà:\n`;
-        for (const r of redeemRes.results) {
-          const accName = r.account.nickname ? `🎮 ${r.account.nickname}` : `🆔 ID: ${r.account.ptg_id}`;
-          const icon = r.success ? "✅" : r.isClaimed ? "⚠️" : "❌";
-          redeemInfo += `• ${accName}: ${icon} ${r.message}\n`;
-        }
-      } else {
-        redeemInfo += `📦 Đã lưu mã quà mới vào kho Play Together.\n💡 Bạn chưa liên kết tài khoản (${prefix}ptg add <ID>)\n`;
-      }
-
-      const msg = `🎁 PHÁT HIỆN GIFTCODE PLAY TOGETHER\n${SEPARATOR}\n🔑 Mã quà: ${code}\n${SEPARATOR}\n${redeemInfo}${SEPARATOR}\n🔗 Mở nhận 1-chạm:\nplaytogether://coupon?code=${code}\n🌐 Web VNG:\nhttps://levelup.vnggames.com/`;
-
-      api.sendMessage(msg.trim(), threadID, messageID);
-    }
   },
 
   // Xử lý reply
@@ -339,9 +343,9 @@ module.exports = {
       if (lower === "all" || lower === "del all" || lower === "xoa all" || lower === "xóa all") {
         const accs = handleReply.accounts || [];
         for (const acc of accs) {
-          await delPTGAccount(senderID, acc.ptg_id);
+          await delPTGAccount(threadID, senderID, acc.ptg_id);
         }
-        return api.sendMessage(`✅ Đã xóa toàn bộ ${accs.length} tài khoản Play Together của bạn thành công!`, threadID, messageID);
+        return api.sendMessage(`✅ Đã xóa toàn bộ ${accs.length} tài khoản Play Together của bạn trong nhóm này thành công!`, threadID, messageID);
       }
 
       // Bóc tách các số thứ tự được gửi (hỗ trợ "1", "del 1", "xoa 1 2", "1, 2")
@@ -357,7 +361,7 @@ module.exports = {
         const idx = parseInt(n, 10) - 1;
         if (idx >= 0 && idx < accs.length) {
           const target = accs[idx];
-          const res = await delPTGAccount(senderID, target.ptg_id);
+          const res = await delPTGAccount(threadID, senderID, target.ptg_id);
           if (res.success) {
             const nameStr = target.nickname ? `🎮 ${target.nickname} (ID: ${target.ptg_id})` : `ID: ${target.ptg_id}`;
             deletedList.push(nameStr);
@@ -367,7 +371,7 @@ module.exports = {
 
       if (deletedList.length > 0) {
         return api.sendMessage(
-          `✅ Đã xóa thành công tài khoản: ${deletedList.join(", ")} khỏi danh sách!\n💡 Dùng ${prefix}ptg list để xem lại danh sách.`,
+          `✅ Đã xóa thành công tài khoản: ${deletedList.join(", ")} khỏi nhóm này!\n💡 Dùng ${prefix}ptg list để xem lại danh sách trong nhóm.`,
           threadID,
           messageID
         );
@@ -395,6 +399,8 @@ module.exports = {
         return module.exports.execute({ api, event: { ...event, senderID }, args: ["code"], config, Users });
       } else if (choice === "5") {
         return module.exports.execute({ api, event: { ...event, senderID }, args: ["code", "all"], config, Users });
+      } else if (choice === "8") {
+        return module.exports.execute({ api, event: { ...event, senderID }, args: ["sync"], config, Users });
       }
     }
   }

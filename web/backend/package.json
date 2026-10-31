@@ -1,0 +1,28 @@
+{
+  "name": "darkwin-web-backend",
+  "version": "1.0.0",
+  "description": "Ultra-lightweight Web Game Backend for DarkWin Messenger Bot",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node tests/test_auth.js"
+  },
+  "keywords": [
+    "darkwin",
+    "bot-mess",
+    "game-backend",
+    "sqlite3",
+    "express"
+  ],
+  "author": "DarkWin",
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.5",
+    "dotenv": "^16.6.1",
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2",
+    "sqlite3": "^6.0.1"
+  }
+}

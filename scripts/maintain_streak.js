@@ -49,14 +49,19 @@ function getVNTodayKey() {
  * Đọc toàn bộ file message_stats.json
  */
 function readStats() {
-    if (!fs.existsSync(STATS_PATH)) {
-        return {};
-    }
     try {
-        return JSON.parse(fs.readFileSync(STATS_PATH, "utf8"));
+        const { getAllMessageStats } = require("../modules/utils/messageStats");
+        return getAllMessageStats();
     } catch (e) {
-        console.error("❌ Lỗi khi đọc file message_stats.json:", e.message);
-        return {};
+        if (!fs.existsSync(STATS_PATH)) {
+            return {};
+        }
+        try {
+            return JSON.parse(fs.readFileSync(STATS_PATH, "utf8"));
+        } catch (err) {
+            console.error("❌ Lỗi khi đọc file message_stats.json:", err.message);
+            return {};
+        }
     }
 }
 
@@ -347,6 +352,31 @@ async function main() {
         console.log(`💾 Đã tạo bản sao lưu an toàn tại: ${backupPath}`);
         fs.writeFileSync(STATS_PATH, JSON.stringify(stats, null, 2));
         console.log(`✅ Đã lưu cập nhật thành công vào file message_stats.json!`);
+
+        // Đồng bộ cập nhật sang các tệp Cụm tương ứng
+        try {
+            const cacheDir = path.join(__dirname, "..", "cache");
+            if (fs.existsSync(cacheDir)) {
+                const clusterFiles = fs.readdirSync(cacheDir).filter((f) => f.startsWith("message_stats_cluster_") && f.endsWith(".json"));
+                for (const cFile of clusterFiles) {
+                    const cFilePath = path.join(cacheDir, cFile);
+                    try {
+                        const cData = JSON.parse(fs.readFileSync(cFilePath, "utf8")) || {};
+                        let updated = false;
+                        for (const tid of targetList) {
+                            if (cData[tid] && stats[tid]) {
+                                cData[tid] = stats[tid];
+                                updated = true;
+                            }
+                        }
+                        if (updated) {
+                            fs.writeFileSync(cFilePath, JSON.stringify(cData, null, 2));
+                            console.log(`✅ Đã đồng bộ sang tệp ${cFile}`);
+                        }
+                    } catch (e) {}
+                }
+            }
+        } catch (syncErr) {}
 
         // Dọn dẹp danh sách lostUsers trong checktt_daily_top_state.json để báo cáo 6h sáng không bị gắn mác mất chuỗi
         try {

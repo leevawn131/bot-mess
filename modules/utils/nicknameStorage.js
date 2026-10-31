@@ -131,19 +131,17 @@ async function hasInteraction(threadID, userID) {
       return true;
     }
 
-    // 2. Kiểm tra trong message_stats.json (thống kê tin nhắn)
-    const statsPath = path.resolve(__dirname, "../../message_stats.json");
-    if (fs.existsSync(statsPath)) {
-      try {
-        const stats = JSON.parse(fs.readFileSync(statsPath, "utf8"));
-        const threadStats = stats[threadKey];
-        if (threadStats && threadStats[userKey]) {
-          const userStats = threadStats[userKey];
-          if (typeof userStats === "object" && Number(userStats.total || 0) > 0) return true;
-          if (typeof userStats === "number" && userStats > 0) return true;
-        }
-      } catch (e) {}
-    }
+    // 2. Kiểm tra trong thống kê tin nhắn (các Cụm và legacy file)
+    try {
+      const { getAllMessageStats } = require("./messageStats");
+      const stats = typeof global.getAllMessageStats === "function" ? global.getAllMessageStats() : getAllMessageStats();
+      const threadStats = stats[threadKey];
+      if (threadStats && threadStats[userKey]) {
+        const userStats = threadStats[userKey];
+        if (typeof userStats === "object" && Number(userStats.total || 0) > 0) return true;
+        if (typeof userStats === "number" && userStats > 0) return true;
+      }
+    } catch (e) {}
 
     // 3. Kiểm tra trong SQLite Database (messenger_users)
     try {

@@ -2,15 +2,31 @@ const path = require('path');
 const fs = require('fs');
 const sqlite3 = require('sqlite3').verbose();
 
-const DB_PATH = path.join(__dirname, '../../runtime/social_engine.sqlite');
+const DB_PATH = path.resolve(__dirname, '../../runtime/social_engine.sqlite');
 
 class Database {
     constructor() {
         this.db = null;
+        this._initPromise = null;
+    }
+
+    /**
+     * Đảm bảo cơ sở dữ liệu đã được kết nối và tải schema trước khi thực thi truy vấn
+     */
+    ensureInit() {
+        if (this.db) return Promise.resolve();
+        if (this._initPromise) return this._initPromise;
+        this._initPromise = this.init().catch(err => {
+            this._initPromise = null;
+            throw err;
+        });
+        return this._initPromise;
     }
 
     init() {
-        return new Promise((resolve, reject) => {
+        if (this.db) return Promise.resolve();
+        if (this._initPromise) return this._initPromise;
+        this._initPromise = new Promise((resolve, reject) => {
             const dir = path.dirname(DB_PATH);
             if (!fs.existsSync(dir)) {
                 fs.mkdirSync(dir, { recursive: true });
@@ -18,9 +34,10 @@ class Database {
 
             this.db = new sqlite3.Database(DB_PATH, (err) => {
                 if (err) {
+                    this._initPromise = null;
                     return reject(err);
                 }
-                // Enable Foreign Keys, WAL mode & Concurrency settings
+                // Enforce Foreign Keys, WAL mode & Concurrency settings
                 this.db.run('PRAGMA journal_mode = WAL;');
                 this.db.run('PRAGMA busy_timeout = 5000;');
                 this.db.run('PRAGMA synchronous = NORMAL;');
@@ -28,16 +45,23 @@ class Database {
                 this.db.run('PRAGMA cache_size = -2000;');
                 this.db.run('PRAGMA temp_store = MEMORY;', () => {
                     this.loadSchema()
-                        .then(resolve)
-                        .catch(reject);
+                        .then(() => {
+                            this._initPromise = null;
+                            resolve();
+                        })
+                        .catch(err => {
+                            this._initPromise = null;
+                            reject(err);
+                        });
                 });
             });
         });
+        return this._initPromise;
     }
 
     loadSchema() {
         return new Promise((resolve, reject) => {
-            const schemaPath = path.join(__dirname, 'schema/schema.sql');
+            const schemaPath = path.resolve(__dirname, 'schema/schema.sql');
             if (!fs.existsSync(schemaPath)) {
                 return resolve();
             }
@@ -49,7 +73,8 @@ class Database {
         });
     }
 
-    run(sql, params = []) {
+    async run(sql, params = []) {
+        await this.ensureInit();
         return new Promise((resolve, reject) => {
             this.db.run(sql, params, function (err) {
                 if (err) return reject(err);
@@ -58,7 +83,8 @@ class Database {
         });
     }
 
-    get(sql, params = []) {
+    async get(sql, params = []) {
+        await this.ensureInit();
         return new Promise((resolve, reject) => {
             this.db.get(sql, params, (err, row) => {
                 if (err) return reject(err);
@@ -67,7 +93,8 @@ class Database {
         });
     }
 
-    all(sql, params = []) {
+    async all(sql, params = []) {
+        await this.ensureInit();
         return new Promise((resolve, reject) => {
             this.db.all(sql, params, (err, rows) => {
                 if (err) return reject(err);
@@ -76,7 +103,8 @@ class Database {
         });
     }
 
-    exec(sql) {
+    async exec(sql) {
+        await this.ensureInit();
         return new Promise((resolve, reject) => {
             this.db.exec(sql, (err) => {
                 if (err) return reject(err);
@@ -86,23 +114,30 @@ class Database {
     }
 
     async beginTransaction() {
+        await this.ensureInit();
         await this.exec('BEGIN TRANSACTION;');
     }
 
     async commitTransaction() {
+        await this.ensureInit();
         await this.exec('COMMIT;');
     }
 
     async rollbackTransaction() {
+        await this.ensureInit();
         await this.exec('ROLLBACK;');
     }
 
     close() {
         return new Promise((resolve, reject) => {
-            if (!this.db) return resolve();
+            if (!this.db) {
+                this._initPromise = null;
+                return resolve();
+            }
             this.db.close((err) => {
-                if (err) return reject(err);
                 this.db = null;
+                this._initPromise = null;
+                if (err) return reject(err);
                 resolve();
             });
         });

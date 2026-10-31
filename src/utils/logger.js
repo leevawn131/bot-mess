@@ -11,7 +11,17 @@ const ENGINE_LOG_FILE = path.join(LOG_DIR, 'ai_social_engine.log');
 class Logger {
     log(level, message, data = {}) {
         const timestamp = new Date().toISOString();
-        const sanitizeData = { ...data };
+        let sanitizeData = {};
+        if (data instanceof Error) {
+            sanitizeData = { message: data.message, stack: data.stack };
+        } else if (data && typeof data === 'object') {
+            sanitizeData = { ...data };
+            if (data.error instanceof Error) {
+                sanitizeData.error = data.error.message;
+            }
+        } else if (data !== undefined && data !== null) {
+            sanitizeData = { value: data };
+        }
         // Mask confidential fields if present
         delete sanitizeData.prompt;
         delete sanitizeData.secret;

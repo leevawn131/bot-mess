@@ -6,15 +6,20 @@ if (isMainThread && typeof process.chdir === 'function') {
 }
 process.env.TZ = "Asia/Ho_Chi_Minh";
 process.on('unhandledRejection', (reason, promise) => {
-  console.error('[⚠️] Unhandled Promise Rejection caught:', reason?.message || reason);
+  const detail = reason instanceof Error ? `${reason.stack || reason.message}` : String(reason);
+  console.error('[⚠️] Unhandled Promise Rejection caught:', detail);
 });
 const fs = require("fs");
 const path = require("path");
-const { spawnSync } = require("child_process");
 const login = require("./includes/f");
 
 // Helper yêu cầu Master khởi động lại RIÊNG luồng con của Cụm này (không ảnh hưởng các Cụm khác)
 const requestWorkerRestart = (reason) => {
+  if (typeof global.flushStatsToDisk === "function") {
+    try {
+      global.flushStatsToDisk();
+    } catch (e) {}
+  }
   if (!isMainThread && parentPort) {
     const cId = workerData?.clusterId || 1;
     const pName = workerData?.profileName || 'Default';
@@ -46,11 +51,9 @@ if (global.Fca && global.Fca.Require && global.Fca.Require.logger) {
       const brokenAppstatePath = path.join(__dirname, 'runtime', 'appstates', `appstate_${activeProf}.json`);
       try {
         if (fs.existsSync(brokenAppstatePath)) fs.unlinkSync(brokenAppstatePath);
-        if (fs.existsSync(APPSTATE_PATH)) fs.unlinkSync(APPSTATE_PATH);
-        if (fs.existsSync(LEGACY_APPSTATE_PATH)) fs.unlinkSync(LEGACY_APPSTATE_PATH);
       } catch (e) {}
 
-      runAutoExtractor(activeProf);
+      runAutoExtractor(activeProf).catch(() => {});
       requestWorkerRestart(`tự động lấy lại cookie sau lỗi FCA cho ${activeProf}`);
     }
   };
@@ -163,30 +166,46 @@ setInterval(() => {
 const APPSTATE_PATH = path.join(__dirname, "runtime", "appstate.json");
 const LEGACY_APPSTATE_PATH = path.join(__dirname, "appstate.json");
 
-const runAutoExtractor = (profileName = "") => {
-  const lockDir = path.join(__dirname, "runtime", "extractor.lock");
-  
-  let locked = false;
-  let lockWaitCount = 0;
-  while (!locked) {
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Acquire lockdir nguyên tử (mkdir) — chờ ASYNC để không block event loop worker.
+// Lock rác (tiến trình giữ lock đã chết) cũ hơn 5 phút sẽ bị phá bỏ.
+async function acquireExtractorLock(lockDir, profileName) {
+  let waitCount = 0;
+  for (;;) {
     try {
       fs.mkdirSync(lockDir);
-      locked = true;
+      return true;
     } catch (e) {
       if (e.code === 'EEXIST') {
-        lockWaitCount++;
-        if (lockWaitCount > 40) { // Timeout sau 120s (40 * 3s)
-            console.log(`[!] Khóa extractor.lock đã tồn tại quá lâu, tự động xóa khóa rác...`);
-            try { fs.rmdirSync(lockDir); } catch(ex){}
-            continue; // Thử lấy lại khóa
+        try {
+          const st = fs.statSync(lockDir);
+          if (Date.now() - st.mtimeMs > 5 * 60 * 1000) {
+            console.log(`[!] Phá khóa extractor.lock rác (tồn tại quá 5 phút)...`);
+            try { fs.rmdirSync(lockDir); } catch (ex) {}
+            continue;
+          }
+        } catch (ex) {}
+        waitCount++;
+        if (waitCount > 240) { // Chờ tối đa 12 phút rồi bỏ cuộc -> xoay sang nick dự phòng
+          console.log(`[!] Chờ khóa extractor quá lâu (12 phút) cho Profile ${profileName}. Bỏ qua chờ...`);
+          return false;
         }
-        console.log(`[⏳] Đang chờ tiến trình lấy cookie khác hoàn tất (đợi tới lượt Profile: ${profileName})...`);
-        try { require("child_process").execSync("sleep 3"); } catch(ex){}
+        if (waitCount === 1 || waitCount % 10 === 0) {
+          console.log(`[⏳] Đang chờ tiến trình lấy cookie khác hoàn tất (đợi tới lượt Profile: ${profileName})...`);
+        }
+        await sleepMs(3000);
       } else {
-        locked = true; // Fallback if some other error occurs
+        return true; // Lỗi khác: cứ chạy để không chết tính năng
       }
     }
   }
+}
+
+// Trả về Promise<boolean>. Dùng spawn ASYNC để event loop worker (heartbeat, cron, MQTT) vẫn chạy.
+const runAutoExtractor = async (profileName = "") => {
+  const lockDir = path.join(__dirname, "runtime", "extractor.lock");
+  const gotLock = await acquireExtractorLock(lockDir, profileName);
 
   try {
     console.log(`🔄 Tự động lấy appstate mới bằng Google Chrome cho Profile: ${profileName || "Tất cả"}...`);
@@ -194,7 +213,15 @@ const runAutoExtractor = (profileName = "") => {
     if (profileName) args.push(profileName);
     args.push("--no-restart");
 
-    spawnSync("node", args, { stdio: "inherit" });
+    await new Promise((resolve) => {
+      const { spawn } = require("child_process");
+      const child = spawn("node", args, { stdio: "inherit" });
+      child.on("error", (e) => {
+        console.error("❌ Không khởi chạy được export-appstate.js:", e.message);
+        resolve();
+      });
+      child.on("exit", () => resolve());
+    });
 
     let checkPath = null;
     if (profileName) {
@@ -218,7 +245,7 @@ const runAutoExtractor = (profileName = "") => {
   } catch (e) {
     console.error("❌ Lỗi khi chạy script lấy cookie Chrome:", e.message);
   } finally {
-    try { fs.rmdirSync(lockDir); } catch(e) {}
+    if (gotLock) { try { fs.rmdirSync(lockDir); } catch (e) {} }
   }
   return false;
 };
@@ -374,8 +401,10 @@ const { initializePool } = require("./modules/utils/database");
 try {
   initializePool();
   console.log("✅ Database pool initialized");
+  const { initAgentTables } = require(path.resolve(__dirname, "./src/agent/database/initAgentTables"));
+  initAgentTables();
 } catch (e) {
-  console.error("❌ Failed to initialize database pool:", e);
+  console.error("❌ Failed to initialize database pool or agent tables:", e);
 }
 
 // =================================================================
@@ -389,12 +418,33 @@ if (isMainThread) {
 
   // 🚀 SERVER WEBHOOK SEPAY (CHỈ CHẠY TRÊN THREAD MASTER)
   const express = require("express");
-  const cors = require("cors");
+  const crypto = require("crypto");
   const app = express();
   app.use(express.json());
-  app.use(cors());
+
+  // Xác thực webhook SePay bằng API key từ header "Authorization: Apikey <token>" (so khớp constant-time).
+  // Lấy key tại SePay -> Cài đặt -> API rồi set biến môi trường SEPAY_API_KEY.
+  const SEPAY_API_KEY = String(process.env.SEPAY_API_KEY || "").trim();
+  const verifySepayAuth = (req) => {
+    if (!SEPAY_API_KEY) return false;
+    const presented = String(req.headers["authorization"] || "")
+      .replace(/^\s*apikey\s+/i, "")
+      .replace(/^\s*bearer\s+/i, "")
+      .trim();
+    const a = Buffer.from(presented);
+    const b = Buffer.from(SEPAY_API_KEY);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  };
 
   app.post("/webhook/sepay", async (req, res) => {
+    if (!verifySepayAuth(req)) {
+      if (!SEPAY_API_KEY) {
+        console.error("🚨 [SePay] Từ chối webhook: chưa cấu hình SEPAY_API_KEY trong .env (SePay → Cài đặt → API). Khởi động lại bot sau khi thêm key để kích hoạt nhận tiền tự động!");
+      } else {
+        console.error("🚨 [SePay] Từ chối webhook: API key không hợp lệ!");
+      }
+      return res.status(401).send({ success: false, message: "Unauthorized" });
+    }
     console.log("💳 Nhận Webhook từ SePay:", req.body);
     const { transferAmount, content } = req.body;
     if (!content) return res.status(200).send({ success: false, message: "No content" });
@@ -511,7 +561,7 @@ if (isMainThread) {
   }
 
   // 🚀 KHỞI ĐỘNG CÁC WORKER (CÁC CỤM) CÓ GIÃN CÁCH (STAGGERED SPAWN)
-  const TARGET_ALERT_THREAD = '1523319575522034';
+  const TARGET_ALERT_THREAD = String(process.env.ALERT_THREAD_ID || '1523319575522034').trim();
   const PENDING_ALERTS_PATH = path.join(__dirname, 'runtime', 'pending_alerts.json');
 
   function savePendingAlert(body, threadID = TARGET_ALERT_THREAD) {
@@ -573,6 +623,21 @@ if (isMainThread) {
   }
 
   const clusterRestartAttempts = new Map();
+  // 🫀 Heartbeat: worker báo sống mỗi 30s. Master phát hiện worker treo (event loop block)
+  // khi quá 90s không có heartbeat -> terminate để cơ chế respawn tự xử lý.
+  const workerHeartbeats = new Map();
+  const HEARTBEAT_TIMEOUT_MS = 90000;
+  setInterval(() => {
+    const now = Date.now();
+    for (const [cId, worker] of Object.entries(activeWorkers)) {
+      const lastBeat = workerHeartbeats.get(cId) || 0;
+      if (worker && lastBeat && now - lastBeat > HEARTBEAT_TIMEOUT_MS) {
+        console.warn(`[MASTER 🫀] Worker Cụm ${cId} không gửi heartbeat trong ${Math.round((now - lastBeat) / 1000)}s (event loop bị treo). Đang khởi động lại...`);
+        workerHeartbeats.delete(cId);
+        try { worker.terminate(); } catch (_) {}
+      }
+    }
+  }, 30000);
   const activeProfiles = accountProfilesManager.getActiveProfilesToRun();
   accountProfilesManager.loadConfig();
   const clusters = accountProfilesManager.config.clusters || [];
@@ -586,9 +651,13 @@ if (isMainThread) {
     const worker = new Worker(__filename, { workerData: { clusterId, profileName } });
 
     activeWorkers[clusterId] = worker;
+    workerHeartbeats.set(clusterId, Date.now());
 
     worker.on('message', async (msg) => {
       if (msg.type === "log") console.log(`[WORKER CỤM ${clusterId}] ${msg.text}`);
+      if (msg.type === "heartbeat") {
+        workerHeartbeats.set(clusterId, Date.now());
+      }
       if (msg.type === "checkpoint_alert") {
         dispatchAlertMessage(msg.alertBody, msg.threadID || TARGET_ALERT_THREAD, msg.clusterId);
       }
@@ -656,6 +725,7 @@ if (isMainThread) {
 
     worker.on('exit', (code) => {
       activeClusterUids.delete(clusterId);
+      workerHeartbeats.delete(clusterId);
       delete activeWorkers[clusterId];
       const attempts = (clusterRestartAttempts.get(clusterId) || 0) + 1;
       clusterRestartAttempts.set(clusterId, attempts);
@@ -693,7 +763,7 @@ if (isMainThread) {
   // 🚀 BỘ ĐẾM GIỜ LUÂN PHIÊN CA LÀM VIỆC (LƯU VẾT TRÊN Ổ CỨNG, KHÔNG BỊ MẤT KHI RESTART PM2)
   const ROTATE_INTERVAL_MS = 2 * 60 * 60 * 1000; // 2 tiếng đổi ca 1 lần
 
-  function checkAndRotateClusters() {
+  async function checkAndRotateClusters() {
     accountProfilesManager.loadConfig();
     const now = Date.now();
     const clusters = accountProfilesManager.config.clusters || [];
@@ -756,11 +826,6 @@ if (isMainThread) {
 
   // DỪNG MASTER Ở ĐÂY, KHÔNG CHO CHẠY CODE BOT BÊN DƯỚI
   return;
-
-
-
-  // DỪNG MASTER Ở ĐÂY, KHÔNG CHO CHẠY CODE BOT BÊN DƯỚI
-  return;
 }
 
 // =================================================================
@@ -773,10 +838,21 @@ if (!isMainThread) {
       global.api_instance.sendMessage(msg.body, msg.threadID);
     }
   });
+
+  // 🫀 Heartbeat gửi lên Master mỗi 30s. Nếu event loop của worker bị block bởi
+  // hàm sync nặng, heartbeat ngừng gửi và Master sẽ terminate + respawn worker này.
+  setInterval(() => {
+    try { parentPort.postMessage({ type: "heartbeat", ts: Date.now() }); } catch (_) {}
+  }, 30000);
 }
 
 
-const TARGET_ALERT_THREAD = '1523319575522034';
+const TARGET_ALERT_THREAD = String(process.env.ALERT_THREAD_ID || '1523319575522034').trim();
+// Các box test được đặc cách: mọi Cụm đều được xử lý, không tính giới hạn (cấu hình qua TEST_THREAD_IDS)
+const TEST_THREAD_IDS = new Set(
+  String(process.env.TEST_THREAD_IDS || '1523319575522034,844251878447942')
+    .split(',').map(s => s.trim()).filter(Boolean)
+);
 
 function formatCheckpointAlert({ failedProfile, failedUid, failedName, clusterId, newProfile, reason }) {
   const nowStr = new Date().toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" });
@@ -902,17 +978,18 @@ const attemptLogin = () => {
   if (missingProfilesList.length > 0) {
     const targetProfile = missingProfilesList[0];
     console.log(`⚠️ Profile "${targetProfile}" chưa có appstate hợp lệ. Đang khởi chạy tiến trình tự động xuất cookie từ trình duyệt...`);
-    const success = runAutoExtractor(targetProfile);
-    if (!success) {
-      (async () => {
+    runAutoExtractor(targetProfile).then(async (success) => {
+      if (!success) {
         const rotated = await handleProfileCheckpointAndRotate(targetProfile);
         if (!rotated) {
           scheduleLoginRetry(`đang chờ cập nhật appstate mới từ trình duyệt cho ${targetProfile}`, 15000);
         }
-      })();
-      return;
-    }
-    scheduleLoginRetry(`đang nạp appstate mới cho ${targetProfile}`, 3000);
+        return;
+      }
+      scheduleLoginRetry(`đang nạp appstate mới cho ${targetProfile}`, 3000);
+    }).catch(() => {
+      scheduleLoginRetry(`lỗi trình lấy cookie cho ${targetProfile}`, 15000);
+    });
     return;
   }
 
@@ -930,19 +1007,18 @@ const attemptLogin = () => {
       global.current_logging_profile = cred.profileName;
 
       let callbackCalled = false;
+      // Watchdog 30s: đủ khoan dưỡng cho Facebook chậm phản hồi, tránh restart oan khi login đang thành công trễ
       const loginWatchdog = setTimeout(() => {
         if (!callbackCalled) {
           console.warn(`[⏳ WATCHDOG] Đăng nhập Profile "${cred.profileName}" không nhận được phản hồi (FCA nuốt lỗi cookie). Tự động cào lại cookie mới...`);
           const brokenAppstatePath = path.join(__dirname, 'runtime', 'appstates', `appstate_${cred.profileName}.json`);
           try {
             if (fs.existsSync(brokenAppstatePath)) fs.unlinkSync(brokenAppstatePath);
-            if (fs.existsSync(APPSTATE_PATH)) fs.unlinkSync(APPSTATE_PATH);
-            if (fs.existsSync(LEGACY_APPSTATE_PATH)) fs.unlinkSync(LEGACY_APPSTATE_PATH);
           } catch (e) {}
-          runAutoExtractor(cred.profileName);
+          runAutoExtractor(cred.profileName).catch(() => {});
           requestWorkerRestart(`tự động cào lại cookie do login timeout cho ${cred.profileName}`);
         }
-      }, 15000);
+      }, 30000);
 
       login(
         { appState: cred.appState },
@@ -957,30 +1033,27 @@ const attemptLogin = () => {
             console.error(`❌ LỖI ĐĂNG NHẬP cho Profile "${cred.profileName}": ${errReason}`);
 
             // Xóa ngay appstate hỏng để lần thử sau bot nhận diện là thiếu và tự lấy mới qua Browser
-            const brokenAppstatePath = path.join(__dirname, 'runtime', 'appstates', `appstate_${cred.profileName}.json`);
+            const brokenAppstatePath = path.join(__dirname, "runtime", "appstates", `appstate_${cred.profileName}.json`);
             if (fs.existsSync(brokenAppstatePath)) {
               try {
                 fs.unlinkSync(brokenAppstatePath);
                 console.log(`[🗑️] Đã xóa appstate hỏng của Profile "${cred.profileName}" để lấy lại mới.`);
               } catch (e) { }
             }
-            try {
-              if (fs.existsSync(APPSTATE_PATH)) fs.unlinkSync(APPSTATE_PATH);
-              if (fs.existsSync(LEGACY_APPSTATE_PATH)) fs.unlinkSync(LEGACY_APPSTATE_PATH);
-            } catch (e) {}
 
             console.warn(`[🚨 CẢNH BÁO] Profile "${cred.profileName}" bị hết hạn cookie / checkpoint. Tự động khởi chạy Trình duyệt lấy lại cookie mới...`);
-            const success = runAutoExtractor(cred.profileName);
-            if (!success) {
-              (async () => {
+            runAutoExtractor(cred.profileName).then(async (success) => {
+              if (!success) {
                 const rotated = await handleProfileCheckpointAndRotate(cred.profileName);
                 if (!rotated) {
                   requestWorkerRestart(`thử lại đăng nhập cho ${cred.profileName}`);
                 }
-              })();
-              return;
-            }
-            requestWorkerRestart(`tự động lấy lại cookie mới cho ${cred.profileName}`);
+                return;
+              }
+              requestWorkerRestart(`tự động lấy lại cookie mới cho ${cred.profileName}`);
+            }).catch(() => {
+              requestWorkerRestart(`thử lại đăng nhập cho ${cred.profileName}`);
+            });
             return;
           }
 
@@ -1214,9 +1287,11 @@ const attemptLogin = () => {
                   fs.writeFileSync(blockedPath, JSON.stringify(blockedData, null, 2), 'utf8');
                 }
 
-                // Xóa file appstate cũ để lần sau Playwright tự động quét lại cookie mới
-                if (fs.existsSync(APPSTATE_PATH)) fs.unlinkSync(APPSTATE_PATH);
-                if (fs.existsSync(LEGACY_APPSTATE_PATH)) fs.unlinkSync(LEGACY_APPSTATE_PATH);
+                // Xóa file appstate của đúng Profile này để lần sau Playwright tự động quét lại cookie mới
+                const blockedProfileAppstate = path.join(__dirname, "runtime", "appstates", `appstate_${global.current_logging_profile || cred.profileName}.json`);
+                try {
+                  if (fs.existsSync(blockedProfileAppstate)) fs.unlinkSync(blockedProfileAppstate);
+                } catch (e) {}
               } catch (e) {
                 console.error("❌ Lỗi khi dọn dẹp session:", e);
               }
@@ -1266,6 +1341,10 @@ const attemptLogin = () => {
             return Math.max(1200, Math.min(base + jitter, 3800));
           }
 
+          const MessagePacer = require(path.resolve(__dirname, "./src/agent/queue/MessagePacer"));
+          const messagePacer = new MessagePacer();
+          api._messagePacer = messagePacer;
+
           const originalSendMessage = api.sendMessage;
           if (typeof originalSendMessage === "function") {
             api.sendMessage = function (msg, threadID, arg3, arg4) {
@@ -1283,70 +1362,15 @@ const attemptLogin = () => {
                 callback = null;
               }
 
-              const delay = calculateHumanTypingDelay(msg);
-              const tid = String(threadID || "");
-
-              const sendAction = (cb) => {
-                let stopTyping = null;
-                if (delay > 0 && tid && typeof api.sendTypingIndicator === "function") {
-                  try {
-                    stopTyping = api.sendTypingIndicator(tid);
-                  } catch (e) {}
-                }
-
-                setTimeout(() => {
-                  let isFinished = false;
-                  const safeCallback = (err, messageInfo) => {
-                    if (isFinished) return;
-                    isFinished = true;
-                    if (typeof stopTyping === "function") {
-                      try { stopTyping(); } catch (e) {}
-                    } else if (typeof api.sendTypingIndicator === "function") {
-                      try { api.sendTypingIndicator(tid, false); } catch (e) {}
-                    }
-                    if (cb) cb(err, messageInfo);
-                  };
-
-                  // Fallback timeout sau 12 giây phòng trường hợp Facebook lag không trả callback
-                  const fallbackTimer = setTimeout(() => {
-                    if (!isFinished) {
-                      safeCallback(null, {
-                        threadID: tid,
-                        messageID: utils.generateOfflineThreadingID ? utils.generateOfflineThreadingID() : String(Date.now()),
-                        timestamp: Date.now()
-                      });
-                    }
-                  }, 12000);
-
-                  try {
-                    originalSendMessage.call(api, msg, threadID, (err, messageInfo) => {
-                      clearTimeout(fallbackTimer);
-                      safeCallback(err, messageInfo);
-                    }, replyToMessage);
-                  } catch (e) {
-                    clearTimeout(fallbackTimer);
-                    if (handleAccountBlocked(e)) return;
-                    safeCallback(e);
-                  }
-                }, delay);
-              };
-
-              if (typeof callback === "function") {
-                const wrappedCallback = (err, messageInfo) => {
-                  if (err && handleAccountBlocked(err)) return;
-                  callback(err, messageInfo);
-                };
-                sendAction(wrappedCallback);
-              } else {
-                return new Promise((resolve, reject) => {
-                  const wrappedCallback = (err, messageInfo) => {
-                    if (err && handleAccountBlocked(err)) return reject(err);
-                    if (err) return reject(err);
-                    resolve(messageInfo || {});
-                  };
-                  sendAction(wrappedCallback);
-                });
-              }
+              return messagePacer.sendMessage({
+                api,
+                originalSendFn: originalSendMessage,
+                msg,
+                threadID,
+                replyToMessage,
+                callback,
+                handleAccountBlocked
+              });
             };
           }
 
@@ -1367,69 +1391,15 @@ const attemptLogin = () => {
                 callback = null;
               }
 
-              const delay = calculateHumanTypingDelay(msg);
-              const tid = String(threadID || "");
-
-              const sendAction = (cb) => {
-                let stopTyping = null;
-                if (delay > 0 && tid && typeof api.sendTypingIndicator === "function") {
-                  try {
-                    stopTyping = api.sendTypingIndicator(tid);
-                  } catch (e) {}
-                }
-
-                setTimeout(() => {
-                  let isFinished = false;
-                  const safeCallback = (err, messageInfo) => {
-                    if (isFinished) return;
-                    isFinished = true;
-                    if (typeof stopTyping === "function") {
-                      try { stopTyping(); } catch (e) {}
-                    } else if (typeof api.sendTypingIndicator === "function") {
-                      try { api.sendTypingIndicator(tid, false); } catch (e) {}
-                    }
-                    if (cb) cb(err, messageInfo);
-                  };
-
-                  const fallbackTimer = setTimeout(() => {
-                    if (!isFinished) {
-                      safeCallback(null, {
-                        threadID: tid,
-                        messageID: utils.generateOfflineThreadingID ? utils.generateOfflineThreadingID() : String(Date.now()),
-                        timestamp: Date.now()
-                      });
-                    }
-                  }, 12000);
-
-                  try {
-                    originalSendMessageEffect.call(api, msg, threadID, (err, messageInfo) => {
-                      clearTimeout(fallbackTimer);
-                      safeCallback(err, messageInfo);
-                    }, replyToMessage);
-                  } catch (e) {
-                    clearTimeout(fallbackTimer);
-                    if (handleAccountBlocked(e)) return;
-                    safeCallback(e);
-                  }
-                }, delay);
-              };
-
-              if (typeof callback === "function") {
-                const wrappedCallback = (err, messageInfo) => {
-                  if (err && handleAccountBlocked(err)) return;
-                  callback(err, messageInfo);
-                };
-                sendAction(wrappedCallback);
-              } else {
-                return new Promise((resolve, reject) => {
-                  const wrappedCallback = (err, messageInfo) => {
-                    if (err && handleAccountBlocked(err)) return reject(err);
-                    if (err) return reject(err);
-                    resolve(messageInfo || {});
-                  };
-                  sendAction(wrappedCallback);
-                });
-              }
+              return messagePacer.sendMessageEffect({
+                api,
+                originalSendFn: originalSendMessageEffect,
+                msg,
+                threadID,
+                replyToMessage,
+                callback,
+                handleAccountBlocked
+              });
             };
           }
 
@@ -1518,10 +1488,11 @@ const attemptLogin = () => {
             };
           }
 
+          // Luôn ghi appstate theo đúng Profile này (tránh nhiều worker ghi đè file dùng chung của nhau)
+          const profileAppstatePath = path.join(__dirname, "runtime", "appstates", `appstate_${cred.profileName}.json`);
           const appState = JSON.stringify(api.getAppState(), null, 2);
-          fs.mkdirSync(path.dirname(APPSTATE_PATH), { recursive: true });
-          fs.writeFileSync(APPSTATE_PATH, appState);
-          fs.writeFileSync(LEGACY_APPSTATE_PATH, appState);
+          fs.mkdirSync(path.dirname(profileAppstatePath), { recursive: true });
+          fs.writeFileSync(profileAppstatePath, appState);
 
           // --- TỰ ĐỘNG CẬP NHẬT APPSTATE ĐỊNH KỲ ---
           // Fix lỗi: Cookie Facebook thay đổi theo thời gian nhưng bot không lưu lại,
@@ -1530,8 +1501,7 @@ const attemptLogin = () => {
             try {
               if (api && typeof api.getAppState === 'function') {
                 const currentState = JSON.stringify(api.getAppState(), null, 2);
-                fs.writeFileSync(APPSTATE_PATH, currentState);
-                fs.writeFileSync(LEGACY_APPSTATE_PATH, currentState);
+                fs.writeFileSync(profileAppstatePath, currentState);
               }
             } catch (err) { }
           };
@@ -1642,12 +1612,18 @@ const attemptLogin = () => {
           }
 
           // --- BẬT HẸN GIỜ GỬI TOP TƯƠNG TÁC ---
-          const LAST_TOP_CHECK_PATH = path.join(__dirname, "cache", "top_reports_last_check.json");
+          // --- BẬT HẸN GIỜ GỬI TOP TƯƠNG TÁC THEO CỤM ---
+          const clusterLastTopCheckPath = path.resolve(__dirname, "cache", `top_reports_last_check_cluster_${currentClusterId}.json`);
+          const legacyLastTopCheckPath = path.resolve(__dirname, "cache", "top_reports_last_check.json");
 
           const readLastTopCheckState = () => {
             try {
-              if (fs.existsSync(LAST_TOP_CHECK_PATH)) {
-                const parsed = JSON.parse(fs.readFileSync(LAST_TOP_CHECK_PATH, "utf8"));
+              if (fs.existsSync(clusterLastTopCheckPath)) {
+                const parsed = JSON.parse(fs.readFileSync(clusterLastTopCheckPath, "utf8"));
+                if (parsed && typeof parsed === "object") return parsed;
+              }
+              if (fs.existsSync(legacyLastTopCheckPath)) {
+                const parsed = JSON.parse(fs.readFileSync(legacyLastTopCheckPath, "utf8"));
                 if (parsed && typeof parsed === "object") return parsed;
               }
             } catch (e) {}
@@ -1656,13 +1632,13 @@ const attemptLogin = () => {
 
           const writeLastTopCheckState = (dailyDate, monthlyDate, streakResetDate) => {
             try {
-              const dir = path.dirname(LAST_TOP_CHECK_PATH);
+              const dir = path.dirname(clusterLastTopCheckPath);
               if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
               const state = readLastTopCheckState();
               if (dailyDate !== undefined) state.daily = dailyDate;
               if (monthlyDate !== undefined) state.monthly = monthlyDate;
               if (streakResetDate !== undefined) state.streakReset = streakResetDate;
-              fs.writeFileSync(LAST_TOP_CHECK_PATH, JSON.stringify(state, null, 2));
+              fs.writeFileSync(clusterLastTopCheckPath, JSON.stringify(state, null, 2));
             } catch (e) {}
           };
 
@@ -1680,8 +1656,10 @@ const attemptLogin = () => {
             };
           };
 
-          // --- HÀM ĐẾM TIN NHẮN & ĐỌC TRẠNG THÁI TOP (RAM DEBOUNCE BUFFER) ---
-          const statsPath = path.join(__dirname, "message_stats.json");
+          // --- HÀM ĐẾM TIN NHẮN & ĐỌC TRẠNG THÁI TOP THEO CỤM (RAM DEBOUNCE BUFFER) ---
+          const { getAllMessageStats } = require("./modules/utils/messageStats");
+          const statsPath = path.resolve(__dirname, "cache", `message_stats_cluster_${currentClusterId}.json`);
+          const legacyStatsPath = path.resolve(__dirname, "message_stats.json");
           let inMemoryMessageStats = null;
           let isStatsDirty = false;
 
@@ -1691,23 +1669,48 @@ const attemptLogin = () => {
               if (fs.existsSync(statsPath)) {
                 const parsed = JSON.parse(fs.readFileSync(statsPath, "utf8"));
                 inMemoryMessageStats = parsed && typeof parsed === "object" ? parsed : {};
+              } else if (fs.existsSync(legacyStatsPath)) {
+                try {
+                  const legacyData = JSON.parse(fs.readFileSync(legacyStatsPath, "utf8")) || {};
+                  inMemoryMessageStats = {};
+                  for (const [tid, tData] of Object.entries(legacyData)) {
+                    inMemoryMessageStats[tid] = tData;
+                  }
+                  const dir = path.dirname(statsPath);
+                  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+                  fs.writeFileSync(statsPath, JSON.stringify(inMemoryMessageStats, null, 2));
+                  console.log(`[WORKER CỤM ${currentClusterId}] ✅ Đã nạp và khởi tạo ${path.basename(statsPath)} từ message_stats.json.`);
+                } catch (migErr) {
+                  console.error(`[WORKER CỤM ${currentClusterId}] ❌ Lỗi nạp từ message_stats.json:`, migErr.message);
+                  inMemoryMessageStats = {};
+                }
               } else {
                 inMemoryMessageStats = {};
               }
             } catch (e) {
-              console.error("❌ Lỗi nạp message_stats.json vào RAM:", e.message);
+              console.error(`❌ Lỗi nạp message_stats_cluster_${currentClusterId}.json vào RAM:`, e.message);
               inMemoryMessageStats = {};
             }
+
+            // Gán các hàm và RAM buffer vào global để checktt.js và các module khác truy cập realtime
+            global.inMemoryMessageStats = inMemoryMessageStats;
+            global.currentClusterId = currentClusterId;
+            global.flushStatsToDisk = flushStatsToDisk;
+            global.markStatsDirty = () => { isStatsDirty = true; };
+            global.getAllMessageStats = getAllMessageStats;
+
             return inMemoryMessageStats;
           };
 
           const flushStatsToDisk = () => {
             if (!isStatsDirty || !inMemoryMessageStats) return;
             try {
+              const dir = path.dirname(statsPath);
+              if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
               fs.writeFileSync(statsPath, JSON.stringify(inMemoryMessageStats, null, 2));
               isStatsDirty = false;
             } catch (err) {
-              console.error("❌ Lỗi ghi message_stats.json xuống đĩa:", err.message);
+              console.error(`❌ Lỗi ghi message_stats_cluster_${currentClusterId}.json xuống đĩa:`, err.message);
             }
           };
 
@@ -1719,13 +1722,26 @@ const attemptLogin = () => {
           process.on("SIGTERM", flushStatsToDisk);
           process.on("exit", flushStatsToDisk);
 
+          // Kích hoạt nạp vào RAM và phơi bày global ngay lập tức
+          loadMessageStatsToRam();
+
           let dailyTopStateCache = null;
           let monthlyTopStateCache = null;
+          const clusterDailyTopStatePath = path.resolve(__dirname, "cache", `checktt_daily_top_state_cluster_${currentClusterId}.json`);
+          const clusterMonthlyTopStatePath = path.resolve(__dirname, "cache", `checktt_monthly_top_state_cluster_${currentClusterId}.json`);
 
           const readDailyTopState = () => {
             if (dailyTopStateCache) return dailyTopStateCache;
 
             try {
+              if (fs.existsSync(clusterDailyTopStatePath)) {
+                const parsed = JSON.parse(
+                  fs.readFileSync(clusterDailyTopStatePath, "utf8"),
+                );
+                dailyTopStateCache =
+                  parsed && typeof parsed === "object" ? parsed : {};
+                return dailyTopStateCache;
+              }
               if (fs.existsSync(DAILY_TOP_STATE_PATH)) {
                 const parsed = JSON.parse(
                   fs.readFileSync(DAILY_TOP_STATE_PATH, "utf8"),
@@ -1742,15 +1758,23 @@ const attemptLogin = () => {
 
           const writeDailyTopState = (state) => {
             dailyTopStateCache = state;
-            const dir = path.dirname(DAILY_TOP_STATE_PATH);
+            const dir = path.dirname(clusterDailyTopStatePath);
             if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-            fs.writeFileSync(DAILY_TOP_STATE_PATH, JSON.stringify(state, null, 2));
+            fs.writeFileSync(clusterDailyTopStatePath, JSON.stringify(state, null, 2));
           };
 
           const readMonthlyTopState = () => {
             if (monthlyTopStateCache) return monthlyTopStateCache;
 
             try {
+              if (fs.existsSync(clusterMonthlyTopStatePath)) {
+                const parsed = JSON.parse(
+                  fs.readFileSync(clusterMonthlyTopStatePath, "utf8"),
+                );
+                monthlyTopStateCache =
+                  parsed && typeof parsed === "object" ? parsed : {};
+                return monthlyTopStateCache;
+              }
               if (fs.existsSync(MONTHLY_TOP_STATE_PATH)) {
                 const parsed = JSON.parse(
                   fs.readFileSync(MONTHLY_TOP_STATE_PATH, "utf8"),
@@ -1767,9 +1791,9 @@ const attemptLogin = () => {
 
           const writeMonthlyTopState = (state) => {
             monthlyTopStateCache = state;
-            const dir = path.dirname(MONTHLY_TOP_STATE_PATH);
+            const dir = path.dirname(clusterMonthlyTopStatePath);
             if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-            fs.writeFileSync(MONTHLY_TOP_STATE_PATH, JSON.stringify(state, null, 2));
+            fs.writeFileSync(clusterMonthlyTopStatePath, JSON.stringify(state, null, 2));
           };
 
           // Hàm lấy ngày theo Việt Nam (UTC+7)
@@ -1988,7 +2012,21 @@ const attemptLogin = () => {
               const yesterdayKey = getPreviousDayKey();
               const state = readDailyTopState();
 
+              // CHỈ kiểm tra và reset cho các nhóm thuộc quyền quản lý của Cụm hiện tại
+              let myClusterThreadIds = new Set();
+              try {
+                const { execute } = require("./modules/utils/database");
+                const clusterRows = await execute(
+                  "SELECT thread_id FROM group_profile_bindings WHERE cluster_id = ?",
+                  [currentClusterId]
+                );
+                myClusterThreadIds = new Set((clusterRows || []).map((r) => String(r.thread_id)));
+              } catch (dbErr) {
+                console.error(`[WORKER CỤM ${currentClusterId}] ❌ Lỗi truy vấn bindings khi reset streak:`, dbErr.message);
+              }
+
               for (const threadID of Object.keys(stats)) {
+                if (!myClusterThreadIds.has(String(threadID))) continue;
                 const threadStats = stats[threadID];
                 const lostUsers = [];
 
@@ -2038,9 +2076,9 @@ const attemptLogin = () => {
 
               flushStatsToDisk();
               writeDailyTopState(state);
-              console.log("✅ Hoàn thành quét reset chuỗi tương tác hàng ngày.");
+              console.log(`[WORKER CỤM ${currentClusterId}] ✅ Hoàn thành quét reset chuỗi tương tác hàng ngày.`);
             } catch (e) {
-              console.error("❌ Lỗi quét reset chuỗi tương tác hàng ngày:", e);
+              console.error(`[WORKER CỤM ${currentClusterId}] ❌ Lỗi quét reset chuỗi tương tác hàng ngày:`, e);
             } finally {
               isResettingDailyStreak = false;
             }
@@ -2057,7 +2095,21 @@ const attemptLogin = () => {
               const state = readDailyTopState();
               const nowTs = Date.now();
 
+              // CHỈ gửi báo cáo ngày cho các nhóm thuộc quyền quản lý của Cụm hiện tại
+              let myClusterThreadIds = new Set();
+              try {
+                const { execute } = require("./modules/utils/database");
+                const clusterRows = await execute(
+                  "SELECT thread_id FROM group_profile_bindings WHERE cluster_id = ?",
+                  [currentClusterId]
+                );
+                myClusterThreadIds = new Set((clusterRows || []).map((r) => String(r.thread_id)));
+              } catch (dbErr) {
+                console.error(`[WORKER CỤM ${currentClusterId}] ❌ Lỗi truy vấn bindings khi gửi top ngày:`, dbErr.message);
+              }
+
               for (const threadID of Object.keys(stats)) {
+                if (!myClusterThreadIds.has(String(threadID))) continue;
                 if (state[threadID] === yesterdayKey) continue;
 
                 // Kiểm tra cooldown nếu nhóm này vừa bị lỗi
@@ -2176,8 +2228,14 @@ const attemptLogin = () => {
                     }
                   });
 
-                  // Chỉ ghi nhận thành công khi Facebook trả về xác nhận
-                  if (sendResult && (sendResult.messageID || sendResult.messageIDs || typeof sendResult === "object")) {
+                  // Chỉ ghi nhận thành công khi Facebook trả về messageID THẬT.
+                  // Bỏ qua offline-ID giả (unconfirmed) của MessagePacer để tránh mất báo cáo khi FB gửi trễ.
+                  const realMid = sendResult && (
+                    sendResult.messageID ||
+                    (Array.isArray(sendResult.messageIDs) && sendResult.messageIDs.length > 0 && sendResult.messageIDs[0])
+                  );
+                  const isFakeOfflineId = !realMid || String(realMid).startsWith("offline_") || sendResult.unconfirmed === true;
+                  if (sendResult && !isFakeOfflineId) {
                     state[threadID] = yesterdayKey;
                     writeDailyTopState(state);
                     dailyTopFailureCooldowns.delete(threadID);
@@ -2225,7 +2283,21 @@ const attemptLogin = () => {
               const state = readMonthlyTopState();
               const nowTs = Date.now();
 
+              // CHỈ gửi báo cáo tháng cho các nhóm thuộc quyền quản lý của Cụm hiện tại
+              let myClusterThreadIds = new Set();
+              try {
+                const { execute } = require("./modules/utils/database");
+                const clusterRows = await execute(
+                  "SELECT thread_id FROM group_profile_bindings WHERE cluster_id = ?",
+                  [currentClusterId]
+                );
+                myClusterThreadIds = new Set((clusterRows || []).map((r) => String(r.thread_id)));
+              } catch (dbErr) {
+                console.error(`[WORKER CỤM ${currentClusterId}] ❌ Lỗi truy vấn bindings khi gửi top tháng:`, dbErr.message);
+              }
+
               for (const threadID of Object.keys(stats)) {
+                if (!myClusterThreadIds.has(String(threadID))) continue;
                 if (state[threadID] === previousMonthKey) continue;
 
                 // Kiểm tra cooldown nếu nhóm này vừa bị lỗi
@@ -2420,7 +2492,7 @@ const attemptLogin = () => {
               lastStreakResetDate !== currentDate &&
               !isResettingDailyStreak
             ) {
-              console.log("🕗 Đang quét và reset chuỗi tương tác (00:00)...");
+              console.log(`🕗 [CỤM ${currentClusterId}] Đang quét và reset chuỗi tương tác (00:00)...`);
               lastStreakResetDate = currentDate;
               writeLastTopCheckState(undefined, undefined, currentDate);
               await performDailyStreakReset(api);
@@ -2433,27 +2505,37 @@ const attemptLogin = () => {
             const previousMonthKey = getPreviousMonthKey(now);
             const stats = loadMessageStatsToRam();
 
-            // Kiểm tra xem còn nhóm nào chưa nhận báo cáo ngày hôm qua không
+            let myClusterThreadIds = new Set();
+            try {
+              const { execute } = require("./modules/utils/database");
+              const clusterRows = await execute(
+                "SELECT thread_id FROM group_profile_bindings WHERE cluster_id = ?",
+                [currentClusterId]
+              );
+              myClusterThreadIds = new Set((clusterRows || []).map((r) => String(r.thread_id)));
+            } catch (e) {}
+
+            // Kiểm tra xem còn nhóm nào thuộc Cụm hiện tại chưa nhận báo cáo ngày hôm qua không
             const hasPendingDaily = Object.keys(stats).some(
-              (tid) => dailyState[tid] !== yesterdayKey
+              (tid) => myClusterThreadIds.has(String(tid)) && dailyState[tid] !== yesterdayKey
             );
 
-            // Kiểm tra gửi top ngày từ 6:00 sáng trở đi nếu còn ít nhất 1 nhóm chưa nhận hoặc chưa gửi hôm nay
+            // Kiểm tra gửi top ngày từ 6:00 sáng trở đi nếu còn ít nhất 1 nhóm thuộc Cụm chưa nhận hoặc chưa gửi hôm nay
             if (
               (hours > 6 || (hours === 6 && minutes >= 0)) &&
               (lastDailyCheckDate !== currentDate || hasPendingDaily) &&
               !isSendingDailyTop
             ) {
-              console.log("🕗 Đang gửi TOP 10 tương tác ngày cho tất cả nhóm chưa nhận...");
+              console.log(`🕗 [CỤM ${currentClusterId}] Đang gửi TOP 10 tương tác ngày cho các nhóm chưa nhận...`);
               lastDailyCheckDate = currentDate; // Đánh dấu trước để tránh gọi lặp lại
               writeLastTopCheckState(currentDate, undefined, undefined);
               await sendDailyTop10ToAllGroups(api);
             }
 
-            // Kiểm tra xem còn nhóm nào chưa nhận báo cáo tháng không (chỉ gửi vào ngày đầu tiên của tháng mới - ngày 1)
+            // Kiểm tra xem còn nhóm nào thuộc Cụm hiện tại chưa nhận báo cáo tháng không (chỉ gửi vào ngày 1)
             const isFirstDayOfMonth = currentDay === 1;
             const hasPendingMonthly = isFirstDayOfMonth && Object.keys(stats).some(
-              (tid) => monthlyState[tid] !== previousMonthKey
+              (tid) => myClusterThreadIds.has(String(tid)) && monthlyState[tid] !== previousMonthKey
             );
 
             // Kiểm tra gửi top tháng vào ngày 1 hàng tháng từ 6:00 sáng trở đi
@@ -2463,7 +2545,7 @@ const attemptLogin = () => {
               (lastMonthlyCheckDate !== currentDate || hasPendingMonthly) &&
               !isSendingMonthlyTop
             ) {
-              console.log("🕗 Đang gửi TOP 10 tương tác tháng cho tất cả nhóm chưa nhận...");
+              console.log(`🕗 [CỤM ${currentClusterId}] Đang gửi TOP 10 tương tác tháng cho các nhóm chưa nhận...`);
               lastMonthlyCheckDate = currentDate;
               writeLastTopCheckState(undefined, currentDate, undefined);
               await sendMonthlyTop10ToAllGroups(api);
@@ -2513,7 +2595,8 @@ const attemptLogin = () => {
               const stats = loadMessageStatsToRam();
 
               if (!stats[threadID]) {
-                stats[threadID] = {};
+                const allStats = getAllMessageStats();
+                stats[threadID] = (allStats && allStats[threadID]) ? allStats[threadID] : {};
               }
 
               const uid = String(senderID);
@@ -2597,23 +2680,22 @@ const attemptLogin = () => {
                 const brokenProfilePath = path.join(__dirname, 'runtime', 'appstates', `appstate_${cred.profileName}.json`);
                 try {
                   if (fs.existsSync(brokenProfilePath)) fs.unlinkSync(brokenProfilePath);
-                  if (fs.existsSync(APPSTATE_PATH)) fs.unlinkSync(APPSTATE_PATH);
-                  if (fs.existsSync(LEGACY_APPSTATE_PATH)) fs.unlinkSync(LEGACY_APPSTATE_PATH);
                   console.log(`[🗑️] Đã xóa appstate hỏng của Profile "${cred.profileName}" để tự động lấy lại cookie.`);
                 } catch (e) {}
 
                 console.warn(`[🚨 CẢNH BÁO] Profile "${cred.profileName}" bị mất kết nối/die cookie. Tự động khởi chạy Trình duyệt lấy lại cookie mới...`);
-                const success = runAutoExtractor(cred.profileName);
-                if (!success) {
-                  (async () => {
+                runAutoExtractor(cred.profileName).then(async (success) => {
+                  if (!success) {
                     const rotated = await handleProfileCheckpointAndRotate(cred.profileName);
                     if (!rotated) {
                       requestWorkerRestart(`tự động lấy lại cookie mới cho ${cred.profileName}`);
                     }
-                  })();
-                  return;
-                }
-                requestWorkerRestart(`tự động lấy lại cookie mới cho ${cred.profileName}`);
+                    return;
+                  }
+                  requestWorkerRestart(`tự động lấy lại cookie mới cho ${cred.profileName}`);
+                }).catch(() => {
+                  requestWorkerRestart(`tự động lấy lại cookie mới cho ${cred.profileName}`);
+                });
                 return;
               }
 
@@ -2643,8 +2725,8 @@ const attemptLogin = () => {
 
               try {
                 let assignedClusterId = null;
-                if (String(event.threadID) === '1523319575522034' || String(event.threadID) === '844251878447942') {
-                  assignedClusterId = myClusterId; // Đặc cách 2 box test: Mọi Cụm đều được quyền xử lý và không bị tính giới hạn
+                if (TEST_THREAD_IDS.has(String(event.threadID))) {
+                  assignedClusterId = myClusterId; // Đặc cách box test: Mọi Cụm đều được quyền xử lý và không bị tính giới hạn
                 } else {
                   const row = await execute(`SELECT cluster_id FROM group_profile_bindings WHERE thread_id = ?`, [String(event.threadID)]);
                   
@@ -2786,7 +2868,9 @@ const attemptLogin = () => {
                 if (cmd && typeof cmd.handleEvent === "function") {
                   try {
                     await cmd.handleEvent({ api, event, config });
-                  } catch (e) { }
+                  } catch (e) {
+                    console.error(`❌ Lỗi handleEvent của lệnh "${cmd.config?.name || cmd.name || "?"}":`, e.message);
+                  }
                 }
               });
             }
@@ -2799,7 +2883,12 @@ const attemptLogin = () => {
               event.threadID
             ) {
               const { checkRentalStatus } = require("./modules/utils/rental");
-              const isRented = await checkRentalStatus(event.threadID);
+              let isRented = true;
+              try {
+                isRented = await checkRentalStatus(event.threadID);
+              } catch (rentalErr) {
+                // Tránh lỗi kết nối database làm gián đoạn việc đếm tin nhắn
+              }
               updateMessageStats(event.senderID, event.threadID, event, isRented);
 
               // 2c. Cộng EXP Chat (nếu là nhóm, đã thuê bot và tin nhắn hợp lệ)
@@ -3138,58 +3227,76 @@ const attemptLogin = () => {
             }
 
             // =================================================================
-            // XỬ LÝ REPLY (Tài Xỉu, Bầu Cua...)
+            // XỬ LÝ REPLY (Tài Xỉu, Bầu Cua, AI Confirmation...)
             // =================================================================
+            let replyHandled = false;
             if (event.type === "message_reply") {
               // Bỏ qua nếu tin nhắn được reply là của bot khác trong cùng box test
               if (event.messageReply?.senderID && String(event.messageReply.senderID) !== String(botID)) {
                 return;
               }
 
-              console.log("DBG message_reply event:", JSON.stringify({
-                type: event.type,
-                senderID: event.senderID,
-                threadID: event.threadID,
-                messageID: event.messageID,
-                messageReply: event.messageReply ? {
-                  messageID: event.messageReply.messageID,
-                  senderID: event.messageReply.senderID,
-                  body: event.messageReply.body
-                } : null
-              }, null, 2));
-              const { checkRentalStatus } = require("./modules/utils/rental");
-              const isRented = await checkRentalStatus(event.threadID);
-              const adminList = Array.isArray(config?.adminIDs) ? config.adminIDs : (Array.isArray(global.config?.adminIDs) ? global.config.adminIDs : []);
-              const isAdmin = adminList.includes(event.senderID) || String(event.senderID) === String(botID);
-              const repliedText = String(event.messageReply?.body || "");
-              const isThuebotMenuReply = repliedText.includes("BẢNG GIÁ THUÊ BOT") || repliedText.includes("DANH SÁCH NHÓM THUÊ BOT") || repliedText.includes("DANH SÁCH NHÓM") || repliedText.includes("LỊCH SỬ ĐƠN HÀNG");
+              const replyRouter = require(path.resolve(__dirname, "./src/agent/routing/ReplyRouter"));
+              const routeResult = await replyRouter.routeReply({
+                api,
+                event,
+                config: { ...config, prefix },
+                legacyHandlerFn: async () => {
+                  console.log("DBG message_reply event:", JSON.stringify({
+                    type: event.type,
+                    senderID: event.senderID,
+                    threadID: event.threadID,
+                    messageID: event.messageID,
+                    messageReply: event.messageReply ? {
+                      messageID: event.messageReply.messageID,
+                      senderID: event.messageReply.senderID,
+                      body: event.messageReply.body
+                    } : null
+                  }, null, 2));
+                  const { checkRentalStatus } = require("./modules/utils/rental");
+                  const isRented = await checkRentalStatus(event.threadID);
+                  const adminList = Array.isArray(config?.adminIDs) ? config.adminIDs : (Array.isArray(global.config?.adminIDs) ? global.config.adminIDs : []);
+                  const isAdmin = adminList.includes(event.senderID) || String(event.senderID) === String(botID);
+                  const repliedText = String(event.messageReply?.body || "");
+                  const isThuebotMenuReply = repliedText.includes("BẢNG GIÁ THUÊ BOT") || repliedText.includes("DANH SÁCH NHÓM THUÊ BOT") || repliedText.includes("DANH SÁCH NHÓM") || repliedText.includes("LỊCH SỬ ĐƠN HÀNG");
 
-              const permCheck = await checkPermission(event.threadID, event.senderID, api);
+                  const permCheck = await checkPermission(event.threadID, event.senderID, api);
 
-              if (global.commands && global.commands.size > 0) {
-                const uniqueReplyCommands = new Set(global.commands.values());
-                uniqueReplyCommands.forEach(async (cmd) => {
-                  if (cmd && typeof cmd.handleReply === "function") {
-                    let handleReplyObj = null;
-                    if (global.client && Array.isArray(global.client.handleReply)) {
-                      const index = global.client.handleReply.findIndex(
-                        (item) => String(item.messageID) === String(event.messageReply?.messageID) && item.name === cmd.name
-                      );
-                      if (index !== -1) {
-                        handleReplyObj = global.client.handleReply[index];
+                  let handled = false;
+                  if (global.commands && global.commands.size > 0) {
+                    const uniqueReplyCommands = new Set(global.commands.values());
+                    for (const cmd of uniqueReplyCommands) {
+                      if (cmd && typeof cmd.handleReply === "function") {
+                        let handleReplyObj = null;
+                        if (global.client && Array.isArray(global.client.handleReply)) {
+                          const index = global.client.handleReply.findIndex(
+                            (item) => String(item.messageID) === String(event.messageReply?.messageID) && item.name === cmd.name
+                          );
+                          if (index !== -1) {
+                            handleReplyObj = global.client.handleReply[index];
+                          }
+                        }
+
+                        try {
+                          if (!isRented && !isAdmin && !(isThuebotMenuReply && cmd.name === "thuebot") && cmd.name !== "help") {
+                            continue;
+                          }
+                          await cmd.handleReply({ api, event, config: { ...config, prefix }, handleReply: handleReplyObj });
+                          if (handleReplyObj) {
+                            handled = true;
+                          }
+                        } catch (e) {
+                          console.error(`❌ Lỗi handleReply [${cmd.name}]:`, e);
+                        }
                       }
-                    }
-
-                    try {
-                      if (!isRented && !isAdmin && !(isThuebotMenuReply && cmd.name === "thuebot") && cmd.name !== "help") {
-                        return;
-                      }
-                      await cmd.handleReply({ api, event, config: { ...config, prefix }, handleReply: handleReplyObj });
-                    } catch (e) {
-                      console.error(`❌ Lỗi handleReply [${cmd.name}]:`, e);
                     }
                   }
-                });
+                  return { handled };
+                }
+              });
+
+              if (routeResult && routeResult.handled) {
+                replyHandled = true;
               }
             }
 
@@ -3212,6 +3319,28 @@ const attemptLogin = () => {
                     }
                   }
                 }
+              }
+            }
+
+            // =================================================================
+            // XỬ LÝ AI AGENT (DM, MENTION, HOẶC REPLY TIN NHẮN BOT)
+            // =================================================================
+            if (!replyHandled && event.body && !event.body.startsWith(prefix)) {
+              try {
+                const aiGateway = require(path.resolve(__dirname, "./src/agent/AIGateway"));
+                if (aiGateway.isTriggered({ event, prefix, botID })) {
+                  aiGateway.handleIncomingMessage({
+                    api,
+                    event,
+                    config: { ...config, prefix },
+                    botID,
+                    prefix
+                  }).catch(err => {
+                    console.error("❌ Lỗi AIGateway unhandled:", err);
+                  });
+                }
+              } catch (aiErr) {
+                console.error("❌ Lỗi khởi tạo AIGateway trong listener:", aiErr);
               }
             }
 

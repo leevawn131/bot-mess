@@ -208,8 +208,8 @@ async function getUserNames(api, uids, threadInfo) {
 
 const sendDailyTop10ToAllGroups = async (api, force = false, clusterFilter = null) => {
   try {
-    const stats = {};
-    if (fs.existsSync(STATS_PATH)) Object.assign(stats, JSON.parse(fs.readFileSync(STATS_PATH, 'utf8')));
+    const { getAllMessageStats } = require('../modules/utils/messageStats');
+    const stats = getAllMessageStats();
 
     const yesterdayKey = getPreviousDayKey();
     const todayKey = getTimeKeys().dayKey;
@@ -398,8 +398,8 @@ const sendDailyTop10ToAllGroups = async (api, force = false, clusterFilter = nul
 
 const sendMonthlyTop10ToAllGroups = async (api, force = false, clusterFilter = null) => {
   try {
-    const stats = {};
-    if (fs.existsSync(STATS_PATH)) Object.assign(stats, JSON.parse(fs.readFileSync(STATS_PATH, 'utf8')));
+    const { getAllMessageStats } = require('../modules/utils/messageStats');
+    const stats = getAllMessageStats();
 
     const previousMonthKey = getPreviousMonthKey();
     const state = readState(MONTHLY_TOP_STATE_PATH);
