@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { checkCooldown } = require('../../utils/cooldown');
 const { parseMoneyAmount } = require('../../utils/parseMoney');
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 // ID CỦA BOSS (Cho vay tiền)
 const BOSS_ID = "100037351338722";
@@ -64,10 +64,13 @@ async function syncLoanWithCompoundInterest(loan, psid, threadId, now = new Date
     const preview = previewCompoundedPrincipal(loan, now);
     const currentPrincipal = Math.max(0, Math.floor(Number(loan?.principal) || 0));
 
-    if (preview.daysElapsed > 0 || preview.principal !== currentPrincipal) {
+    if (preview.daysElapsed > 0) {
+        // [DB-08] Tiến mốc last_loan_check theo đúng bội số 24h thay vì ghi đè bằng now để không làm mất giờ lẻ
+        const baseCheckDate = normalizeDate(loan?.last_loan_check || loan?.taken_at, now);
+        const nextLoanCheck = new Date(baseCheckDate.getTime() + preview.daysElapsed * 24 * 60 * 60 * 1000);
         await execute(
             'UPDATE bank_loans SET principal = ?, last_loan_check = ? WHERE thread_id = ? AND psid = ?',
-            [preview.principal, now, threadId, psid]
+            [preview.principal, nextLoanCheck, threadId, psid]
         );
     }
 
@@ -463,11 +466,10 @@ module.exports = {
                         messageID
                     );
                 } else {
-                    // Cập nhật gốc mới và reset last_loan_check
-                    const now = new Date();
+                    // [DB-08] Chỉ cập nhật gốc còn lại, TUYỆT ĐỐI KHÔNG reset last_loan_check = now khi trả nợ 1 phần để chống lách lãi 24h
                     await execute(
-                        'UPDATE bank_loans SET principal = ?, last_loan_check = ?, is_overdue = FALSE WHERE thread_id = ? AND psid = ?',
-                        [newPrincipal, now, String(threadID), senderID]
+                        'UPDATE bank_loans SET principal = ?, is_overdue = FALSE WHERE thread_id = ? AND psid = ?',
+                        [newPrincipal, String(threadID), senderID]
                     );
 
                     // Nếu đang trong tù vì nợ, thả ra

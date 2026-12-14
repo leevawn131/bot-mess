@@ -32,11 +32,11 @@ class LayaDecisionEngine {
 
       // Đánh giá theo mối quan hệ người dùng
       const affinity = relationship?.affinity ?? 50;
-      let styleAdvice = 'Thân thiện, lịch sự';
+      let styleAdvice = 'Bựa vui, mặn mòi, cà khịa duyên dáng';
       if (affinity >= 70) {
-        styleAdvice = 'Rất thân quen, có thể trêu đùa vui vẻ một chút';
+        styleAdvice = 'Rất thân quen, tha hồ khịa mặn và thả miếng lầy 16+ vui vẻ';
       } else if (affinity <= 30) {
-        styleAdvice = 'Trang trọng, tôn trọng khoảng cách';
+        styleAdvice = 'Vui tính, cà khịa nhẹ nhàng nhưng giữ chừng mực';
       }
 
       return {

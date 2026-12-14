@@ -3,7 +3,7 @@ const { checkCooldown } = require("../../utils/cooldown");
 const { syncBankPool } = require("../../utils/bankPool");
 const { consumeEnergy } = require("../../utils/energySystem");
 const { ensureMentionsFromHistory } = require("../../utils/mentionResolver");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 const ROB_TAX_RATE = 0.08;
 

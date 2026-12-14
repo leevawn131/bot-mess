@@ -1,6 +1,6 @@
 const fs = require("fs");
 const path = require("path");
-const { execute } = require("../modules/utils/database");
+const { execute } = require(path.resolve(__dirname, "../modules/utils/database"));
 
 const CACHE_DIR = path.resolve(__dirname, "../cache");
 const BACKUP_DIR = path.resolve(__dirname, "../cache/backups");
@@ -12,7 +12,14 @@ async function isolateGroupStats() {
     return idx !== -1 && args[idx + 1] ? args[idx + 1] : def;
   };
 
-  const threadId = String(getArg("--thread", "1574665207553302"));
+  const rawThreadArg = getArg("--thread", "");
+  if (!rawThreadArg) {
+    console.error("🛑 Thiếu tham số bắt buộc --thread <threadID>!");
+    console.error("👉 Cú pháp: node scripts/isolate_group_to_cluster.js --thread <threadID> [--from <clusterId>] [--to <clusterId>] [--profile <ProfileName>]");
+    process.exit(1);
+  }
+
+  const threadId = String(rawThreadArg).trim();
   const fromCluster = Number(getArg("--from", "3"));
   const toCluster = Number(getArg("--to", "4"));
   const profileName = getArg("--profile", "Profile 3");

@@ -1,5 +1,5 @@
 const config = require("../../../config.json");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 module.exports = {
     name: "gỡ",

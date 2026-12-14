@@ -2,7 +2,7 @@ const { checkCooldown } = require('../../utils/cooldown');
 const { toAdminIdList, getAdminBotUIDs } = require('../../utils/checkPermission');
 const { getThreadInfoCached, clearThreadInfoCache, syncThreadAdminRealtime } = require('../../utils/threadInfo');
 const { ensureMentionsFromHistory } = require('../../utils/mentionResolver');
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 module.exports = {
     name: "qtv",

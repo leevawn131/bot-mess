@@ -7,7 +7,7 @@ const {
   previewClaimAll,
   markQuestsClaimed,
 } = require("../../utils/questSystem");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 function getTierLabel(tier) {
   if (tier === "easy") return "Dễ";

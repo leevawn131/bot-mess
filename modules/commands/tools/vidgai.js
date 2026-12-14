@@ -147,6 +147,7 @@ const intervalId = setInterval(() => {
         warmUpPool();
     }
 }, 5000);
+if (typeof intervalId.unref === "function") intervalId.unref();
 
 async function fetchTikTokData(tiktokUrl) {
     // 1. Thử API chính: TikWM (POST) với timeout 10 giây (ưu tiên hdplay - HD chất lượng cao nhất)
@@ -376,21 +377,11 @@ module.exports = {
 
         let connection;
         try {
-            connection = await getConnection();
-
-            const energyUse = await consumeEnergy(connection, String(threadID), senderID, 20);
-            if (!energyUse.ok) {
-                if (energyUse.reason === 'not_enough') {
-                    return api.sendMessage(energyUse.message, threadID, messageID);
-                }
-                return api.sendMessage("❌ Không thể kiểm tra thể lực lúc này.", threadID, messageID);
-            }
-
             if (!fs.existsSync(VIDEO_DIR)) {
                 fs.mkdirSync(VIDEO_DIR, { recursive: true });
             }
 
-            // Chọn video ngẫu nhiên từ folder
+            // Chọn video ngẫu nhiên từ folder (kiểm tra kho video TRƯỚC khi trừ thể lực)
             let videoFiles = [];
             try {
                 videoFiles = fs.readdirSync(VIDEO_DIR).filter(f => 
@@ -403,6 +394,16 @@ module.exports = {
             if (videoFiles.length === 0) {
                 api.sendMessage("❌ Không có video nào trong kho. Vui lòng thử lại sau!", threadID, messageID);
                 return;
+            }
+
+            connection = await getConnection();
+
+            const energyUse = await consumeEnergy(connection, String(threadID), senderID, 20);
+            if (!energyUse.ok) {
+                if (energyUse.reason === 'not_enough') {
+                    return api.sendMessage(energyUse.message, threadID, messageID);
+                }
+                return api.sendMessage("❌ Không thể kiểm tra thể lực lúc này.", threadID, messageID);
             }
 
             // Random nhiều vòng để giảm cảm giác lặp
@@ -446,7 +447,7 @@ module.exports = {
                 // Xóa video sau 60 giây
                 setTimeout(() => {
                     try {
-                        api.unsendMessage(videoMsg.messageID, threadID);
+                        api.unsendMessage(videoMsg.messageID);
                     } catch (e) {
                         console.error("Lỗi xóa video:", e);
                     }

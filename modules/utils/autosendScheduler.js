@@ -193,7 +193,7 @@ async function checkAndSendAutosend(api) {
           if (job.message) {
             try {
               const customPrefix = await getCustomPrefix(job.thread_id);
-              const config = require("../../config.json");
+              const config = require(path.resolve(__dirname, "../../config.json"));
               const defaultPrefix = config.prefix || "!";
               const prefix = customPrefix || defaultPrefix;
 
@@ -377,6 +377,9 @@ global.autosendSchedulerInterval = setInterval(() => {
     checkAndSendAutosend(currentApi).catch(e => console.error("Lỗi quét autosend định kỳ:", e));
   }
 }, 30000);
+if (typeof global.autosendSchedulerInterval.unref === "function") {
+  global.autosendSchedulerInterval.unref();
+}
 
 // Quét ngay lập tức khi khởi động nếu có API
 if (global.client && global.client.api) {

@@ -27,12 +27,12 @@ module.exports = {
         const suffix = ` | còn ${daysLeft} ngày`;
         const baseName = `『 ${prefix} 』• ${nameInput}`;
         let newNickname = `${baseName}${suffix}`;
-        if (newNickname.length > 32) {
-            const maxBaseLen = 32 - suffix.length;
+        if (newNickname.length > 64) {
+            const maxBaseLen = 64 - suffix.length;
             if (maxBaseLen > 0) {
                 newNickname = `${baseName.slice(0, maxBaseLen).trim()}${suffix}`;
             } else {
-                newNickname = newNickname.slice(0, 32);
+                newNickname = newNickname.slice(0, 64);
             }
         }
 

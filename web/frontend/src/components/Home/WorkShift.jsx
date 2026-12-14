@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 export default function WorkShift() {
-    const { profile, updateBalance } = useGame();
+    const { profile, updateBalance, updateEnergy } = useGame();
     const { gameToken } = useAuth();
 
     // Trạng thái ca làm
@@ -106,6 +106,9 @@ export default function WorkShift() {
                 if (res.newBalance !== undefined) {
                     updateBalance(res.newBalance);
                 }
+                if (res.currentEnergy !== undefined) {
+                    updateEnergy(res.currentEnergy, res.maxEnergy);
+                }
                 // Giảm lượt găng tay nếu có
                 if (workGloveInfo && workGloveInfo.usesLeft > 0) {
                     setWorkGloveInfo(prev => ({
@@ -118,6 +121,9 @@ export default function WorkShift() {
                 setCooldownTimeLeft(60);
                 if (res.newBalance !== undefined) {
                     updateBalance(res.newBalance);
+                }
+                if (res.currentEnergy !== undefined) {
+                    updateEnergy(res.currentEnergy, res.maxEnergy);
                 }
             } else if (res.status === 'cooldown') {
                 setCooldownTimeLeft(res.timeLeft || 60);

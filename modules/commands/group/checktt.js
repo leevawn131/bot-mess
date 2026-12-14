@@ -4,9 +4,14 @@ const { checkCooldown } = require("../../utils/cooldown");
 const { getBotConfig } = require("../../utils/envConfig");
 const { toAdminIdList } = require("../../utils/checkPermission");
 const { getThreadInfoCached } = require("../../utils/threadInfo");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
-const { getAllMessageStats, writeClusterStats } = require("../../utils/messageStats");
+const {
+  getAllMessageStats,
+  writeClusterStats,
+  saveThreadUndoSnapshot,
+  consumeThreadUndoSnapshot,
+} = require("../../utils/messageStats");
 
 function readStats(threadID = null) {
   // 1. Ưu tiên đọc trực tiếp từ RAM của Worker Cụm đang phục vụ nhóm này
@@ -150,6 +155,115 @@ function normalizeStatEntry(rawEntry) {
       brokenCount: Number(rawEntry.streak?.brokenCount) || 0
     }
   };
+}
+
+function isNextCalendarDay(prevDateStr, curDateStr) {
+  if (!prevDateStr || !curDateStr) return false;
+  const d1 = new Date(`${prevDateStr}T00:00:00Z`);
+  const d2 = new Date(`${curDateStr}T00:00:00Z`);
+  if (isNaN(d1.getTime()) || isNaN(d2.getTime())) return false;
+  return Math.round((d2.getTime() - d1.getTime()) / (24 * 60 * 60 * 1000)) === 1;
+}
+
+function mergeSingleStatEntry(oldRaw, curRaw) {
+  const oldE = normalizeStatEntry(oldRaw);
+  if (!curRaw || typeof curRaw !== "object") {
+    return oldE;
+  }
+  const curE = normalizeStatEntry(curRaw);
+
+  const mergeMap = (m1, m2) => {
+    const out = { ...m1 };
+    for (const [k, v] of Object.entries(m2)) {
+      out[k] = (Number(out[k]) || 0) + (Number(v) || 0);
+    }
+    return out;
+  };
+
+  let mergedCurrent = oldE.streak.current;
+  let mergedLastDate = oldE.streak.lastDate;
+  let mergedLastTime = Math.max(oldE.streak.lastTime || 0, curE.streak.lastTime || 0);
+  let mergedBroken = Math.max(oldE.streak.brokenCount || 0, curE.streak.brokenCount || 0);
+
+  if (curE.streak.lastDate) {
+    if (!oldE.streak.lastDate) {
+      mergedCurrent = curE.streak.current;
+      mergedLastDate = curE.streak.lastDate;
+    } else if (curE.streak.lastDate === oldE.streak.lastDate) {
+      mergedCurrent = Math.max(oldE.streak.current, curE.streak.current);
+      mergedLastDate = curE.streak.lastDate;
+    } else if (isNextCalendarDay(oldE.streak.lastDate, curE.streak.lastDate)) {
+      mergedCurrent = oldE.streak.current + Math.max(1, curE.streak.current);
+      mergedLastDate = curE.streak.lastDate;
+    } else if (curE.streak.lastDate > oldE.streak.lastDate) {
+      mergedCurrent = curE.streak.current;
+      mergedLastDate = curE.streak.lastDate;
+    }
+  }
+
+  const mergedLongest = Math.max(
+    oldE.streak.longest || 0,
+    curE.streak.longest || 0,
+    mergedCurrent
+  );
+
+  return {
+    total: (oldE.total || 0) + (curE.total || 0),
+    daily: mergeMap(oldE.daily, curE.daily),
+    weekly: mergeMap(oldE.weekly, curE.weekly),
+    monthly: mergeMap(oldE.monthly, curE.monthly),
+    streak: {
+      current: mergedCurrent,
+      lastDate: mergedLastDate,
+      lastTime: mergedLastTime,
+      longest: mergedLongest,
+      brokenCount: mergedBroken,
+    },
+  };
+}
+
+function registerUndoReplyContext(sentInfo, threadID, senderID) {
+  const mid = sentInfo?.messageID;
+  if (!mid) return;
+  global.checkttReplyContexts = global.checkttReplyContexts || {};
+  global.checkttReplyContexts[mid] = {
+    type: "undo_prompt",
+    author: String(senderID),
+    threadID: String(threadID),
+    createdAt: Date.now(),
+  };
+}
+
+async function handleUndoAction({ api, threadID, messageID }) {
+  const clusterId = global.currentClusterId || 1;
+  const snapshot = consumeThreadUndoSnapshot(clusterId, threadID);
+
+  if (!snapshot || !snapshot.deletedEntries) {
+    return api.sendMessage(
+      "📭 Nhóm hiện không có hành động xóa dữ liệu nào trong 24 giờ qua để hoàn tác.",
+      threadID,
+      messageID
+    );
+  }
+
+  const stats = readStats(threadID);
+  if (!stats[threadID] || typeof stats[threadID] !== "object") {
+    stats[threadID] = {};
+  }
+
+  let restoredCount = 0;
+  for (const [uid, oldEntry] of Object.entries(snapshot.deletedEntries)) {
+    stats[threadID][uid] = mergeSingleStatEntry(oldEntry, stats[threadID][uid]);
+    restoredCount++;
+  }
+
+  writeStats(stats, threadID);
+
+  return api.sendMessage(
+    `⏪ Đã hoàn tác hành động [${snapshot.actionLabel}]!\n📦 Khôi phục thành công dữ liệu tương tác của ${restoredCount} thành viên (đã cộng dồn các tin nhắn mới phát sinh).`,
+    threadID,
+    messageID
+  );
 }
 
 function chunkLines(lines, maxChars = 3500) {
@@ -307,7 +421,7 @@ module.exports = {
   name: "checktt",
   description: "Kiểm tra tương tác, lọc/kick/reset dữ liệu tin nhắn",
   usage:
-    `\n${prefix}checktt all → Xem top tương tác tất cả thành viên\n${prefix}checktt → Xem top tương tác của 1 người\n${prefix}checktt ngày → Top tương tác hôm nay\n${prefix}checktt tuần → Top tuần này\n${prefix}checktt tháng → Top tháng này\n${prefix}checktt toplv → Xem bảng xếp hạng level trong nhóm\n${prefix}checktt locmem [X] → Lọc thành viên từ X tin nhắn trở xuống\n${prefix}checktt kickdead → Kick thành viên bị bay acc\n${prefix}checktt clear → Làm sạch dữ liệu tương tác\n${prefix}checktt canhbao [X] → Cảnh báo theo tổng tin nhắn ≤ X (mặc định 0)\n${prefix}checktt canhbao [ngày|tuần|tháng] [X] → Cảnh báo theo mốc thời gian, X mặc định 0\n${prefix}checktt reset → Reset dữ liệu nhóm (Admin)\n━━━━━━━━━━━━━\n📊 Thống kê tự động theo ngày/tuần/tháng`,
+    `\n${prefix}checktt all → Xem top tương tác tất cả thành viên\n${prefix}checktt → Xem top tương tác của 1 người\n${prefix}checktt ngày → Top tương tác hôm nay\n${prefix}checktt tuần → Top tuần này\n${prefix}checktt tháng → Top tháng này\n${prefix}checktt toplv → Xem bảng xếp hạng level trong nhóm\n${prefix}checktt locmem [X] → Lọc thành viên từ X tin nhắn trở xuống\n${prefix}checktt kickdead → Kick thành viên bị bay acc\n${prefix}checktt clear → Làm sạch dữ liệu tương tác\n${prefix}checktt canhbao [X] → Cảnh báo theo tổng tin nhắn ≤ X (mặc định 0)\n${prefix}checktt canhbao [ngày|tuần|tháng] [X] → Cảnh báo theo mốc thời gian, X mặc định 0\n${prefix}checktt reset → Reset dữ liệu nhóm (Admin)\n${prefix}checktt undo → Hoàn tác lệnh xóa dữ liệu gần nhất trong 24h\n━━━━━━━━━━━━━\n📊 Thống kê tự động theo ngày/tuần/tháng`,
 
   execute: async ({ api: originalApi, event, args }) => {
     const api = Object.create(originalApi);
@@ -441,6 +555,17 @@ module.exports = {
         return;
       }
 
+      if (subNorm === "undo" || subNorm === "hoantac" || subNorm === "restore") {
+        if (!canManageChecktt) {
+          return api.sendMessage(
+            "⚠️ Chỉ QTV nhóm, người thuê bot hoặc chủ bot mới được hoàn tác dữ liệu tương tác.",
+            threadID,
+            messageID,
+          );
+        }
+        return handleUndoAction({ api, threadID, messageID });
+      }
+
       if (sub === "reset") {
         if (!canManageChecktt) {
           return api.sendMessage(
@@ -450,13 +575,32 @@ module.exports = {
           );
         }
 
+        const existingKeys = Object.keys(threadStats || {});
+        if (existingKeys.length === 0) {
+          return api.sendMessage(
+            "📭 Dữ liệu tương tác của nhóm hiện đang trống.",
+            threadID,
+            messageID,
+          );
+        }
+
+        saveThreadUndoSnapshot(global.currentClusterId || 1, threadID, {
+          action: "reset",
+          actionLabel: "reset toàn bộ dữ liệu nhóm",
+          actorID: senderID,
+          deletedEntries: threadStats,
+        });
+
         stats[threadID] = {};
         writeStats(stats, threadID);
-        return api.sendMessage(
-          "✅ Đã reset dữ liệu tin nhắn của nhóm này.",
+        const sent = await sendMessageSafe(
+          api,
+          `✅ Đã reset dữ liệu tin nhắn của nhóm này (${existingKeys.length} thành viên).\n💡 Lỡ tay? Gõ ${prefix}checktt undo hoặc reply "undo" vào tin nhắn này trong 24h để khôi phục.`,
           threadID,
           messageID,
         );
+        registerUndoReplyContext(sent.info, threadID, senderID);
+        return;
       }
 
       if (sub === "clear") {
@@ -486,16 +630,30 @@ module.exports = {
           );
         }
 
+        const deletedEntries = {};
         for (const uid of removedIDs) {
-          delete stats[threadID][uid];
+          if (stats[threadID][uid] !== undefined) {
+            deletedEntries[uid] = stats[threadID][uid];
+            delete stats[threadID][uid];
+          }
         }
 
+        saveThreadUndoSnapshot(global.currentClusterId || 1, threadID, {
+          action: "clear",
+          actionLabel: `clear ${removedIDs.length} thành viên rời nhóm`,
+          actorID: senderID,
+          deletedEntries,
+        });
+
         writeStats(stats, threadID);
-        return api.sendMessage(
-          `🧹 Đã clear ${removedIDs.length} thành viên đã rời nhóm khỏi dữ liệu tương tác.`,
+        const sent = await sendMessageSafe(
+          api,
+          `🧹 Đã clear ${removedIDs.length} thành viên đã rời nhóm khỏi dữ liệu tương tác.\n💡 Lỡ tay? Gõ ${prefix}checktt undo hoặc reply "undo" vào tin nhắn này trong 24h để khôi phục.`,
           threadID,
           messageID,
         );
+        registerUndoReplyContext(sent.info, threadID, senderID);
+        return;
       }
 
       if (sub === "kickdead") {
@@ -682,12 +840,14 @@ module.exports = {
           throw new Error("Library missing remove function");
         };
 
+        const deletedEntries = {};
         for (const user of candidates) {
           const uid = String(user.uid);
           try {
             await removeUser(uid, threadID);
 
             if (stats[threadID] && stats[threadID][uid] !== undefined) {
+              deletedEntries[uid] = stats[threadID][uid];
               delete stats[threadID][uid];
             }
 
@@ -701,15 +861,26 @@ module.exports = {
           }
         }
 
+        const hasUndo = saveThreadUndoSnapshot(global.currentClusterId || 1, threadID, {
+          action: "locmem",
+          actionLabel: `locmem xóa data ${Object.keys(deletedEntries).length} thành viên`,
+          actorID: senderID,
+          deletedEntries,
+        });
+
         writeStats(stats, threadID);
 
         const failed_txt = failed > 0 ? ` | ❌${failed}` : "";
         const label = metricKey ? (period === 'ngay' ? 'hôm nay' : period === 'tuan' ? 'tuần' : 'tháng') : 'tổng';
-        return api.sendMessage(
-          `✅ locmem (${label} <= ${threshold}): ${success}/${candidates.length}${failed_txt}`,
+        const undoHint = hasUndo ? `\n💡 Gõ ${prefix}checktt undo hoặc reply "undo" để khôi phục dữ liệu tin nhắn.` : "";
+        const sent = await sendMessageSafe(
+          api,
+          `✅ locmem (${label} <= ${threshold}): ${success}/${candidates.length}${failed_txt}${undoHint}`,
           threadID,
           messageID,
         );
+        if (hasUndo) registerUndoReplyContext(sent.info, threadID, senderID);
+        return;
       }
 
       const metricBySub = {
@@ -1051,6 +1222,52 @@ module.exports = {
       if (!context) return;
 
       if (String(context.threadID) !== String(threadID)) return;
+
+      const input = String(body || "").trim();
+      const inputNorm = stripDiacritics(input).replace(/\s+/g, " ").trim();
+
+      if (context.type === "undo_prompt") {
+        if (
+          inputNorm !== "undo" &&
+          inputNorm !== "hoantac" &&
+          inputNorm !== "hoan tac" &&
+          inputNorm !== "restore"
+        ) {
+          return;
+        }
+
+        const threadInfo = await getThreadInfoCached(api, threadID);
+        const adminIDs = toAdminIdList(threadInfo);
+        const isSenderAdmin = adminIDs.includes(String(senderID));
+
+        let adminBotUIDs = [];
+        try {
+          const config = getBotConfig();
+          adminBotUIDs = config?.adminIDs || [];
+        } catch {}
+        const isSenderBotAdmin = Array.isArray(adminBotUIDs)
+          ? adminBotUIDs.includes(String(senderID))
+          : false;
+
+        let isRenter = false;
+        try {
+          const { getRenterID } = require("../../utils/rental");
+          const renterID = await getRenterID(threadID);
+          isRenter = renterID && String(senderID) === String(renterID);
+        } catch {}
+
+        if (!isSenderAdmin && !isSenderBotAdmin && !isRenter) {
+          return api.sendMessage(
+            "⚠️ Chỉ QTV nhóm, người thuê bot hoặc chủ bot mới được hoàn tác dữ liệu tương tác.",
+            threadID,
+            messageID,
+          );
+        }
+
+        delete replyContexts[messageReply.messageID];
+        return handleUndoAction({ api, threadID, messageID });
+      }
+
       if (String(context.author) !== String(senderID)) {
         return api.sendMessage(
           "⚠️ Chỉ người gọi checktt mới được reply STT.",
@@ -1059,7 +1276,6 @@ module.exports = {
         );
       }
 
-      const input = String(body || "").trim();
       const botID = String(api.getCurrentUserID());
 
       // allow replying with: locmem <threshold>
@@ -1181,12 +1397,14 @@ module.exports = {
             throw new Error("Library missing remove function");
           };
 
+          const deletedEntries = {};
           for (const user of candidates) {
             const uid = String(user.uid);
             try {
               await removeUser(uid, threadID);
 
               if (stats[threadID] && stats[threadID][uid] !== undefined) {
+                deletedEntries[uid] = stats[threadID][uid];
                 delete stats[threadID][uid];
               }
 
@@ -1200,14 +1418,25 @@ module.exports = {
             }
           }
 
+          const hasUndo = saveThreadUndoSnapshot(global.currentClusterId || 1, threadID, {
+            action: "locmem_reply",
+            actionLabel: `locmem xóa data ${Object.keys(deletedEntries).length} thành viên`,
+            actorID: senderID,
+            deletedEntries,
+          });
+
           writeStats(stats, threadID);
 
           const failed_txt = failed > 0 ? ` | ❌${failed}` : "";
-          return api.sendMessage(
-            `✅ locmem (${metricKey}, <= ${threshold}): ${success}/${candidates.length}${failed_txt}`,
+          const undoHint = hasUndo ? `\n💡 Gõ ${prefix}checktt undo hoặc reply "undo" để khôi phục dữ liệu tin nhắn.` : "";
+          const sent = await sendMessageSafe(
+            api,
+            `✅ locmem (${metricKey}, <= ${threshold}): ${success}/${candidates.length}${failed_txt}${undoHint}`,
             threadID,
             messageID,
           );
+          if (hasUndo) registerUndoReplyContext(sent.info, threadID, senderID);
+          return;
         }
       } catch (err) {
         console.error("Error handling locmem reply:", err);
@@ -1338,6 +1567,7 @@ module.exports = {
         throw new Error("Library missing remove function");
       };
 
+      const deletedEntries = {};
       for (const target of selectedTargets) {
         const uid = String(target.uid);
 
@@ -1361,12 +1591,20 @@ module.exports = {
         }
 
         if (stats[threadID][uid] !== undefined) {
+          deletedEntries[uid] = stats[threadID][uid];
           delete stats[threadID][uid];
           dataDeleted++;
         } else {
           skipped++;
         }
       }
+
+      const hasUndo = saveThreadUndoSnapshot(global.currentClusterId || 1, threadID, {
+        action: "reply_stt",
+        actionLabel: `xóa data theo STT (${dataDeleted} thành viên)`,
+        actorID: senderID,
+        deletedEntries,
+      });
 
       writeStats(stats, threadID);
 
@@ -1379,8 +1617,13 @@ module.exports = {
       if (failedDetails.length > 0) {
         msg += `\n\n📌 Chi tiết lỗi:\n${failedDetails.slice(0, 10).join("\n")}`;
       }
+      if (hasUndo) {
+        msg += `\n\n💡 Lỡ tay xóa data? Gõ ${prefix}checktt undo hoặc reply "undo" vào tin nhắn này để khôi phục.`;
+      }
 
-      return api.sendMessage(msg, threadID, messageID);
+      const sent = await sendMessageSafe(api, msg, threadID, messageID);
+      if (hasUndo) registerUndoReplyContext(sent.info, threadID, senderID);
+      return;
     } catch (e) {
       console.error("Lỗi checktt handleReply:", e);
     }

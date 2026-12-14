@@ -16,28 +16,30 @@ function getDatabase() {
             console.error('❌ [Web DB] Không thể mở cơ sở dữ liệu SQLite:', err.message);
         } else {
             console.log('✅ [Web DB] Đã kết nối cơ sở dữ liệu SQLite tại:', DB_PATH);
-            // Cấu hình tối ưu hóa SQLite cho high concurrency & low-resource VPS (1 vCPU / 2GB RAM)
-            dbInstance.run('PRAGMA journal_mode = WAL;');
-            dbInstance.run('PRAGMA busy_timeout = 5000;');
-            dbInstance.run('PRAGMA synchronous = NORMAL;');
-            dbInstance.run('PRAGMA foreign_keys = ON;');
-            dbInstance.run('PRAGMA cache_size = -2000;'); // ~2MB RAM cache
-            dbInstance.run('PRAGMA temp_store = MEMORY;');
-
-            // Tự động khởi tạo bảng web_accounts nếu chưa tồn tại
-            dbInstance.run(`
-                CREATE TABLE IF NOT EXISTS web_accounts (
-                    psid TEXT PRIMARY KEY,
-                    password_hash TEXT NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-                );
-            `, (tableErr) => {
-                if (tableErr) {
-                    console.error('❌ [Web DB] Lỗi khởi tạo bảng web_accounts:', tableErr.message);
-                }
-            });
         }
+    });
+
+    // Cấu hình tuần tự SQLite WAL & bảng hệ thống trước khi chạy truy vấn bất đồng bộ
+    dbInstance.serialize(() => {
+        dbInstance.run('PRAGMA journal_mode = WAL;');
+        dbInstance.run('PRAGMA busy_timeout = 5000;');
+        dbInstance.run('PRAGMA synchronous = NORMAL;');
+        dbInstance.run('PRAGMA foreign_keys = ON;');
+        dbInstance.run('PRAGMA cache_size = -2000;'); // ~2MB RAM cache
+        dbInstance.run('PRAGMA temp_store = MEMORY;');
+
+        dbInstance.run(`
+            CREATE TABLE IF NOT EXISTS web_accounts (
+                psid TEXT PRIMARY KEY,
+                password_hash TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+        `, (tableErr) => {
+            if (tableErr) {
+                console.error('❌ [Web DB] Lỗi khởi tạo bảng web_accounts:', tableErr.message);
+            }
+        });
     });
 
     return dbInstance;

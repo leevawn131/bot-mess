@@ -1,28 +1,10 @@
 const express = require('express');
-const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
 const { verifyGameSession } = require('../middleware/auth');
 const economy = require('../services/economy');
 const taixiuRoom = require('../services/taixiuRoom');
 const baucuaRoom = require('../services/baucuaRoom');
 
 const router = express.Router();
-
-// File lịch sử soi cầu Tài Xỉu
-const SOICAU_HISTORY_FILE = path.resolve(__dirname, '../../../cache/taixiu_soicau_history.json');
-const MAX_SOICAU_PER_THREAD = 30;
-
-const BAU_CUA_MASCOTS = [
-    { key: 'bau', name: 'Bầu', icon: '🍐' },
-    { key: 'cua', name: 'Cua', icon: '🦀' },
-    { key: 'tom', name: 'Tôm', icon: '🦐' },
-    { key: 'ca', name: 'Cá', icon: '🐟' },
-    { key: 'ga', name: 'Gà', icon: '🐓' },
-    { key: 'nai', name: 'Nai', icon: '🦌' }
-];
-
-const DICE_ICONS = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
 
 /**
  * GET /api/game/profile
@@ -125,12 +107,12 @@ router.post('/taixiu/bet', verifyGameSession, async (req, res) => {
 
 /**
  * POST /api/game/chat/send
- * Gửi tin nhắn vào Live Chat của phòng
+ * Gửi tin nhắn vào Live Chat của phòng (hỗ trợ cả Tài Xỉu và Bầu Cua)
  */
 router.post('/chat/send', verifyGameSession, async (req, res) => {
     try {
         const { psid, thread_id } = req.gameSession;
-        const { message } = req.body;
+        const { message, game } = req.body;
 
         if (!message || typeof message !== 'string' || !message.trim()) {
             return res.status(400).json({
@@ -140,7 +122,8 @@ router.post('/chat/send', verifyGameSession, async (req, res) => {
         }
 
         const profile = await economy.getUserProfile(psid, thread_id);
-        const chatItem = taixiuRoom.addChatMessage(thread_id, {
+        const roomService = String(game || '').toLowerCase() === 'baucua' ? baucuaRoom : taixiuRoom;
+        const chatItem = roomService.addChatMessage(thread_id, {
             psid,
             name: profile.name,
             hasVip: profile.has_vip,
@@ -155,19 +138,20 @@ router.post('/chat/send', verifyGameSession, async (req, res) => {
         console.error('❌ [Chat Send Error]:', err);
         return res.status(500).json({
             success: false,
-            message: 'Lỗi gửi tin nhắn: ' + err.message
+            message: 'Lỗi gửi tin nhắn.'
         });
     }
 });
 
 /**
  * GET /api/game/chat/history
- * Lấy lịch sử 40 tin nhắn gần nhất của phòng
+ * Lấy lịch sử 40 tin nhắn gần nhất của phòng (hỗ trợ cả Tài Xỉu và Bầu Cua)
  */
 router.get('/chat/history', verifyGameSession, (req, res) => {
     try {
         const { thread_id } = req.gameSession;
-        const messages = taixiuRoom.getChatHistory(thread_id);
+        const roomService = String(req.query?.game || '').toLowerCase() === 'baucua' ? baucuaRoom : taixiuRoom;
+        const messages = roomService.getChatHistory(thread_id);
         return res.json({
             success: true,
             messages

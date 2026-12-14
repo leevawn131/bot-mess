@@ -93,10 +93,20 @@ class PolicyEngine {
               return { valid: false, error: `Tham số "${key}" phải là số.` };
             }
           } else if (typeof val === 'string') {
-            // Hỗ trợ chuỗi số hoặc định dạng tiền tệ như "50000", "50k", "50m", "50tr", "100 nghìn"
+            // Hỗ trợ chuỗi số hoặc định dạng tiền tệ như "50000", "50.000", "1,5tr", "50k", "50m", "100 nghìn"
             const str = val.trim().toLowerCase();
             const match = str.match(/^([\d.,]+)\s*([kmb]|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty)?$/i);
-            const parsed = match ? parseFloat(match[1].replace(/,/g, '')) : Number(str);
+            let numStr = match ? match[1] : str;
+            if (/^\d{1,3}(\.\d{3})+$/.test(numStr)) {
+              numStr = numStr.replace(/\./g, '');
+            } else if (/^\d{1,3}(,\d{3})+$/.test(numStr)) {
+              numStr = numStr.replace(/,/g, '');
+            } else if (/^\d+,\d+$/.test(numStr)) {
+              numStr = numStr.replace(',', '.');
+            } else {
+              numStr = numStr.replace(/,/g, '');
+            }
+            const parsed = parseFloat(numStr);
             if (Number.isNaN(parsed)) {
               return { valid: false, error: `Tham số "${key}" phải là số.` };
             }

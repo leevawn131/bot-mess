@@ -22,9 +22,14 @@ youtube_cookies.txt
 /logs/
 /Horizon_Database/*
 !/Horizon_Database/A_README.md
-!/Horizon_Database/RandPass.json
 graphify-out/
 scratch/
+outbound_frames.log
+*.har
+*.pcap
+*.pcapng
+*.xapk
+*.apk
 
 # ==========================================
 # 3. Database & SQLite Journal / Temp Files

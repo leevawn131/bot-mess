@@ -1,7 +1,7 @@
 const fs = require("fs");
-const { getMediaBuffer, getPreuploadedAttachment, refillPreuploadedPool } = require("../utils/autorepSettings");
+const { getMediaBuffer, getPreuploadedAttachment, refillPreuploadedPool, findMatchingRule, removeAutorepRule } = require("../utils/autorepSettings");
 const stream = require("stream");
-const { findMatchingRule, removeAutorepRule } = require("../utils/autorepSettings");
+
 
 function buildAutorepPayload(rule, threadID) {
     const payload = {};

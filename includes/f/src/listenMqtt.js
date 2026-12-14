@@ -1,7 +1,10 @@
 /* eslint-disable linebreak-style */
 'use strict';
 
+const path = require('path');
 const utils = require('../utils');
+const BOT_ROOT = path.resolve(__dirname, '../../..');
+const { DEFAULT_LINUX_CHROME_UA } = require(path.resolve(BOT_ROOT, 'src/utils/deviceVault'));
 const log = require('npmlog');
 const mqtt = require('mqtt');
 const WebSocket = require('ws');
@@ -135,7 +138,7 @@ function listenMqtt(defaultFuncs, api, ctx, globalCallback) {
       headers: {
         Cookie: cookies,
         Origin: 'https://www.facebook.com',
-        'User-Agent': ctx.globalOptions.userAgent || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+        'User-Agent': ctx.globalOptions.userAgent || DEFAULT_LINUX_CHROME_UA,
         Referer: 'https://www.facebook.com/',
         Host: new URL(host).hostname,
       },
@@ -198,9 +201,10 @@ function listenMqtt(defaultFuncs, api, ctx, globalCallback) {
           process.exit(1);
         }, Number(global.Fca.Require.FastConfig.AutoRestartMinutes) * 60000);
       }
-      require('../broadcast').startBroadcasting();
+      if (global.Fca.Require.FastConfig.BroadCast === true) {
+        require('../broadcast').startBroadcasting();
+      }
       const MemoryManager = require('../Extra/Src/Release_Memory');
-      const path = require('path');
 
       const SettingMemoryManager = {
         warningThreshold: 0.7,
@@ -208,7 +212,7 @@ function listenMqtt(defaultFuncs, api, ctx, globalCallback) {
         maxThreshold: 0.9,
         interval: 60 * 1000,
         logLevel: 'warn',
-        logFile: path.join(process.cwd(), 'Horizon_Database' ,'memory.log'),
+        logFile: path.resolve(BOT_ROOT, 'Horizon_Database', 'memory.log'),
         smartReleaseEnabled: true,
         allowLog: (global.Fca.Require.FastConfig.AntiStuckAndMemoryLeak.LogFile.Use || false)
       };

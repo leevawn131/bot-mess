@@ -1,7 +1,7 @@
 const { checkCooldown } = require("../../utils/cooldown");
 const { getAdminBotUIDs, toAdminIdList } = require("../../utils/checkPermission");
 const { getThreadInfoCached } = require("../../utils/threadInfo");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 function chunkLines(lines, maxChars = 3500) {
   const chunks = [];

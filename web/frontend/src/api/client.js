@@ -141,19 +141,19 @@ export const api = {
     /**
      * POST /api/game/chat/send
      */
-    sendChatMessage: (message, token) => {
+    sendChatMessage: (message, token, game = 'taixiu') => {
         return request('/api/game/chat/send', {
             method: 'POST',
             token,
-            body: JSON.stringify({ message })
+            body: JSON.stringify({ message, game })
         });
     },
 
     /**
      * GET /api/game/chat/history
      */
-    getChatHistory: (token) => {
-        return request('/api/game/chat/history', {
+    getChatHistory: (token, game = 'taixiu') => {
+        return request(`/api/game/chat/history?game=${encodeURIComponent(game)}`, {
             method: 'GET',
             token
         });

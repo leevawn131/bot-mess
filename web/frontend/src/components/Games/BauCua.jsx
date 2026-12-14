@@ -52,6 +52,11 @@ export default function BauCua() {
 
     const userCredits = profile?.credits ?? 0;
     const currentPsid = profile?.psid;
+    const currentPsidRef = useRef(currentPsid);
+
+    useEffect(() => {
+        currentPsidRef.current = currentPsid;
+    }, [currentPsid]);
 
     const CHIPS = [
         { label: '+1K', value: 1000 },
@@ -138,8 +143,9 @@ export default function BauCua() {
                 ]);
 
                 // Kiểm tra xem bản thân có thắng không để cập nhật số dư
-                if (currentPsid) {
-                    const myWin = data.winners?.find(w => String(w.psid) === String(currentPsid));
+                const myPsid = currentPsidRef.current;
+                if (myPsid) {
+                    const myWin = data.winners?.find(w => String(w.psid) === String(myPsid));
                     if (myWin && myWin.newBalance !== undefined) {
                         updateBalance(myWin.newBalance);
                     }
@@ -173,7 +179,7 @@ export default function BauCua() {
         return () => {
             eventSource.close();
         };
-    }, [gameToken, currentPsid, updateBalance]);
+    }, [gameToken, updateBalance]);
 
     const isBetLocked = phase !== 'WAITING_BETS' || timeLeft <= 2;
 
@@ -257,11 +263,11 @@ export default function BauCua() {
         }
     };
 
-    // Gửi chat
+    // Gửi chat đúng vào phòng Bầu Cua
     const handleSendChat = async (message) => {
         const token = gameToken || localStorage.getItem('darkwin_game_session_token');
         if (!token) return;
-        await api.sendChatMessage(message, token);
+        await api.sendChatMessage(message, token, 'baucua');
     };
 
     return (
@@ -510,7 +516,14 @@ export default function BauCua() {
                 <LiveRoomChat 
                     messages={chatMessages} 
                     onSendMessage={handleSendChat} 
-                    currentPsid={currentPsid} 
+                    currentPsid={currentPsid}
+                    quickMessages={[
+                        '🍐 Bắt Bầu đi!',
+                        '🦀 Theo Cua!',
+                        '🦐 Tôm về bờ!',
+                        '🐟 Cá nhảy cầu',
+                        '🦌 Tất tay Nai!'
+                    ]}
                 />
             </div>
         </div>

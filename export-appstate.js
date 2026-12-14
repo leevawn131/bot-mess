@@ -4,16 +4,32 @@ const fs = require('fs');
 const path = require('path');
 const { exec, execSync, spawn } = require('child_process');
 const os = require('os');
-require('dotenv').config({ path: path.join(__dirname, '.env') });
+require('dotenv').config({ path: path.resolve(__dirname, '.env') });
+
+const deviceVault = require(path.resolve(__dirname, 'src/utils/deviceVault'));
+const fbHttpSessionEngine = require(path.resolve(__dirname, 'src/utils/fbHttpSessionEngine'));
 
 // ==========================================
 // CẤU HÌNH
 // ==========================================
 const CHROME_IP = process.env.CHROME_IP || '127.0.0.1';
 const CHROME_PORT = process.env.CHROME_PORT || '9222';
-const APPSTATE_PATH = path.join(__dirname, 'runtime', 'appstate.json');
-const LEGACY_APPSTATE_PATH = path.join(__dirname, 'appstate.json');
+const APPSTATE_PATH = path.resolve(__dirname, 'runtime', 'appstate.json');
+const LEGACY_APPSTATE_PATH = path.resolve(__dirname, 'appstate.json');
 const RESTART_CMD = process.env.RESTART_CMD || 'pm2 restart botmess';
+
+function getAvailableMemoryMB() {
+    try {
+        if (fs.existsSync('/proc/meminfo')) {
+            const meminfo = fs.readFileSync('/proc/meminfo', 'utf8');
+            const match = meminfo.match(/MemAvailable:\s+(\d+)\s+kB/i);
+            if (match && match[1]) {
+                return Math.floor(parseInt(match[1], 10) / 1024);
+            }
+        }
+    } catch (_) {}
+    return Math.floor(os.freemem() / (1024 * 1024));
+}
 
 function getRunningBraveUserDataDir() {
     try {
@@ -238,16 +254,17 @@ async function fetchFacebookCodeFromGmail(email, passwordInput, timeoutMs = 3000
                 }
             }, Math.min(timeoutMs, 10000));
 
-            const client = tls.connect(993, 'imap.gmail.com', { rejectUnauthorized: false }, () => {});
+            const client = tls.connect(993, 'imap.gmail.com', { rejectUnauthorized: true, servername: 'imap.gmail.com' }, () => {});
             let step = 0;
             let buffer = '';
+            const escapeImapQuoted = (val) => String(val || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 
             client.on('data', (data) => {
                 buffer += data.toString('utf8');
                 if (step === 0 && buffer.includes('* OK')) {
                     step = 1;
                     buffer = '';
-                    client.write(`A1 LOGIN "${email}" "${pwd}"\r\n`);
+                    client.write(`A1 LOGIN "${escapeImapQuoted(email)}" "${escapeImapQuoted(pwd)}"\r\n`);
                 } else if (step === 1 && buffer.includes('A1 OK')) {
                     step = 2;
                     buffer = '';
@@ -368,7 +385,7 @@ async function fetchFacebookCodeFromGmailBrowserTab(context, creds = {}) {
 
         if (match) {
             code = match[1];
-            console.log(`[🔐] Đã đọc thành công mã 6 số từ Tab Gmail trên web: ${code}`);
+            console.log('[🔐] Đã đọc thành công mã 6 số từ Tab Gmail trên web (đã ẩn mã bảo mật).');
         }
     } catch (e) {
         console.warn(`[!] Lỗi khi đọc tab Gmail: ${e.message}`);
@@ -380,7 +397,7 @@ async function fetchFacebookCodeFromGmailBrowserTab(context, creds = {}) {
     return code;
 }
 
-async function handleFacebookGmailRecovery(page, creds) {
+async function handleFacebookGmailRecovery(page, creds, options = {}) {
     try {
         // 1. Nếu đang ở trang thông báo sai mật khẩu -> Bấm "Hãy tìm tài khoản của bạn và đăng nhập" hoặc chuyển thẳng sang /login/identify/
         const findAccLink = page.locator('a:has-text("Hãy tìm tài khoản của bạn và đăng nhập"), a:has-text("Find your account and log in"), a[href*="identify"], text=/Hãy tìm tài khoản|Find your account/i').first();
@@ -440,13 +457,13 @@ async function handleFacebookGmailRecovery(page, creds) {
             console.log(`[📩] Đang tiến hành đọc mã xác nhận Facebook từ Gmail (${creds.email})...`);
             let gmailCode = await fetchFacebookCodeFromGmail(creds.email, creds.gmailPassword, 12000);
             
-            if (!gmailCode) {
+            if (!gmailCode && !options.isHeadless) {
                 console.log('[🌐] Đang thử mở Tab Gmail trực tiếp trên trình duyệt Brave để đọc mã xác nhận...');
                 gmailCode = await fetchFacebookCodeFromGmailBrowserTab(page.context(), creds);
             }
 
             if (gmailCode) {
-                console.log(`[🔐] Lấy mã từ Gmail thành công: ${gmailCode}`);
+                console.log('[🔐] Lấy mã từ Gmail thành công (đã ẩn mã bảo mật).');
                 const codeInput = page.locator('input[placeholder*="Nhập mã"], input[name="n"], input[type="text"]:visible').first();
                 if (await codeInput.isVisible({ timeout: 2000 }).catch(() => false)) {
                     console.log('[+] Điền mã xác nhận từ Gmail...');
@@ -600,7 +617,8 @@ async function handleSaveBrowserPrompt(page) {
     return false;
 }
 
-async function handleFacebookContinue(context, timeoutMs = 60000, profileIndex = 0, profileDirName = 'Default') {
+async function handleFacebookContinue(context, timeoutMs = 60000, profileIndex = 0, profileDirName = 'Default', options = {}) {
+    const isHeadlessMode = Boolean(options && options.isHeadless);
     await applyStealthToContext(context);
     try {
         const pages = context.pages();
@@ -812,7 +830,12 @@ async function handleFacebookContinue(context, timeoutMs = 60000, profileIndex =
             const hasCaptcha = await page.locator('iframe[src*="recaptcha"], iframe[src*="captcha"], [class*="recaptcha"], [id*="recaptcha"]').first().isVisible({ timeout: 500 }).catch(() => false)
                 || await page.getByText(/I'm not a robot|Tôi không phải là người máy|verify you're a human|Solve a puzzle|Complete a challenge/i).first().isVisible({ timeout: 500 }).catch(() => false);
             if (hasCaptcha) {
-                console.log('[⚠️] Phát hiện mã Captcha / Thử thách xác minh Meta trên màn hình. Vui lòng giải đố/xác minh trên cửa sổ trình duyệt!');
+                console.log('[⚠️] Phát hiện mã Captcha / Thử thách xác minh Meta trên màn hình.');
+                if (isHeadlessMode) {
+                    console.warn('[🛑] Đang chạy Headless nên không thể giải Captcha thủ công. Dừng ngay để giải phóng RAM!');
+                    break;
+                }
+                console.log('[👉] Vui lòng giải đố/xác minh trên cửa sổ trình duyệt!');
                 await page.waitForTimeout(4000).catch(() => {});
                 continue;
             }
@@ -908,7 +931,7 @@ async function handleFacebookContinue(context, timeoutMs = 60000, profileIndex =
             if (url.includes('login/identify') || url.includes('recover') || await page.getByText(/Tìm tài khoản của bạn|Find your account|Chọn phương thức đăng nhập|Xác nhận tài khoản|Tạo mật khẩu mới/i).first().isVisible({ timeout: 500 }).catch(() => false)) {
                 console.log(`[🔄] Đang ở trang Khôi phục / Tìm tài khoản. Kích hoạt luồng nhận mã qua Gmail cho Profile "${profileDirName}"...`);
                 const credsFullRec = getCredentialsForProfile(profileDirName, profileIndex);
-                const recovered = await handleFacebookGmailRecovery(page, credsFullRec);
+                const recovered = await handleFacebookGmailRecovery(page, credsFullRec, { isHeadless: isHeadlessMode });
                 if (recovered) {
                     done = true;
                     break;
@@ -994,9 +1017,9 @@ async function handleFacebookContinue(context, timeoutMs = 60000, profileIndex =
                             const codeInput = page.locator('input[type="text"]:visible, input[type="number"]:visible, input[name="approvals_code"]:visible, input[id*="code"]:visible, input[placeholder*="Mã"]:visible, input[aria-label*="Mã"]:visible').first();
                             if (await codeInput.isVisible({ timeout: 2000 }).catch(() => false)) {
                                 try {
-                                    const totp = require('./includes/f/node_modules/totp-generator');
+                                    const totp = require(path.resolve(__dirname, 'includes/f/node_modules/totp-generator'));
                                     const code2FA = totp(credsFull.twoFactorSecret);
-                                    console.log(`[🔐] Đã tự tạo mã 2FA 6 số: ${code2FA}`);
+                                    console.log('[🔐] Đã tự tạo mã 2FA 6 số (đã ẩn mã bảo mật).');
                                     console.log('[+] Điền mã 2FA vào ô xác thực...');
                                     await codeInput.click({ force: true }).catch(() => {});
                                     await codeInput.fill('').catch(() => {});
@@ -1075,9 +1098,9 @@ async function handleFacebookContinue(context, timeoutMs = 60000, profileIndex =
             if (await directCodeInput.isVisible({ timeout: 1000 }).catch(() => false)) {
                 if (credsLoop.twoFactorSecret) {
                     try {
-                        const totp = require('./includes/f/node_modules/totp-generator');
+                        const totp = require(path.resolve(__dirname, 'includes/f/node_modules/totp-generator'));
                         const code2FA = totp(credsLoop.twoFactorSecret);
-                        console.log(`[🔐] Tự tạo mã 2FA 6 số: ${code2FA}`);
+                        console.log('[🔐] Tự tạo mã 2FA 6 số (đã ẩn mã bảo mật).');
                         console.log('[+] Điền mã 2FA vào ô xác thực...');
                         await directCodeInput.click({ force: true }).catch(() => {});
                         await directCodeInput.fill('').catch(() => {});
@@ -1141,9 +1164,9 @@ async function handleFacebookContinue(context, timeoutMs = 60000, profileIndex =
                     if (await postModalCodeInput.isVisible({ timeout: 3000 }).catch(() => false)) {
                         if (credsLoop.twoFactorSecret) {
                             try {
-                                const totp = require('./includes/f/node_modules/totp-generator');
+                                const totp = require(path.resolve(__dirname, 'includes/f/node_modules/totp-generator'));
                                 const code2FA = totp(credsLoop.twoFactorSecret);
-                                console.log(`[🔐] Tự tạo mã 2FA 6 số: ${code2FA}`);
+                                console.log('[🔐] Tự tạo mã 2FA 6 số (đã ẩn mã bảo mật).');
                                 console.log('[+] Điền mã 2FA vào ô xác thực...');
                                 await postModalCodeInput.click({ force: true }).catch(() => {});
                                 await postModalCodeInput.fill('').catch(() => {});
@@ -1250,6 +1273,33 @@ async function checkContextCheckpoint(context) {
     return { isCheckpoint: false, url: '' };
 }
 
+function saveProfileAppStateToDisk(profileDir, profileAppState) {
+    const appstatesDir = path.resolve(__dirname, 'runtime', 'appstates');
+    if (!fs.existsSync(appstatesDir)) fs.mkdirSync(appstatesDir, { recursive: true });
+
+    const profileAppstatePath = path.join(appstatesDir, `appstate_${profileDir}.json`);
+    const tmpPath = `${profileAppstatePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(profileAppState, null, 2), 'utf8');
+    fs.renameSync(tmpPath, profileAppstatePath);
+    console.log(`[💾] Đã lưu appstate riêng cho Profile "${profileDir}" tại: ${profileAppstatePath}`);
+
+    const fp = deviceVault.getProfileFingerprint(profileDir);
+    deviceVault.harvestDeviceCookies(profileDir, profileAppState, { userAgent: fp.userAgent });
+
+    checkAndWarnDuplicateUid(profileAppState, profileDir, appstatesDir);
+    try {
+        const accMgr = require(path.resolve(__dirname, 'src/managers/accountProfilesManager'));
+        if (accMgr && typeof accMgr.clearProfileCheckpoint === 'function') {
+            accMgr.clearProfileCheckpoint(profileDir);
+        }
+    } catch (e) {}
+
+    try {
+        const activeInfoPath = path.resolve(__dirname, 'runtime', 'active_profile.json');
+        fs.writeFileSync(activeInfoPath, JSON.stringify({ profileDir, updatedAt: new Date().toISOString() }, null, 2));
+    } catch (e) {}
+}
+
 async function main() {
     let browser;
     let isCDP = false;
@@ -1260,12 +1310,14 @@ async function main() {
     try {
         const profilePath = getBraveUserDataDir();
         const allProfiles = getBraveProfileDirectories(profilePath);
-        
+
+        const isHttpOnly = process.argv.includes('--http-only');
+        const isForceBrowser = process.argv.includes('--force-browser') || process.argv.includes('--gui') || process.argv.includes('--no-headless');
         const nonFlagArgs = process.argv.slice(2).filter(arg => !arg.startsWith('--'));
         let targetProfile = nonFlagArgs.join(' ').trim();
         let candidateProfilesToUse = [];
-        
-        const activeInfoPath = path.join(__dirname, 'runtime', 'active_profile.json');
+
+        const activeInfoPath = path.resolve(__dirname, 'runtime', 'active_profile.json');
 
         if (targetProfile) {
             candidateProfilesToUse = [targetProfile];
@@ -1289,7 +1341,7 @@ async function main() {
         }
 
         // Lọc bỏ các profile đang trong thời gian 1 tiếng bị Facebook khóa tính năng
-        const blockedPath = path.join(__dirname, 'runtime', 'blocked_accounts.json');
+        const blockedPath = path.resolve(__dirname, 'runtime', 'blocked_accounts.json');
         let blockedData = {};
         if (fs.existsSync(blockedPath)) {
             try { blockedData = JSON.parse(fs.readFileSync(blockedPath, 'utf8')); } catch (e) {}
@@ -1314,11 +1366,8 @@ async function main() {
         }
 
         candidateProfilesToUse = finalProfiles;
-        console.log(`[i] Dò thấy danh sách các Profile Brave khả dụng: ${JSON.stringify(candidateProfilesToUse)}`);
+        console.log(`[i] Dò thấy danh sách các Profile khả dụng: ${JSON.stringify(candidateProfilesToUse)} (httpOnly=${isHttpOnly}, forceBrowser=${isForceBrowser})`);
 
-        // 0. (Đã bị loại bỏ theo yêu cầu của user: luôn luôn sử dụng Trình duyệt để lấy cookie cho chuẩn)
-
-        // Khởi chạy trực tiếp bằng Playwright Persistent Context (loại bỏ hoàn toàn cờ CDP 9222 và spawn bên ngoài)
         const execPath = getBraveExecutablePath();
         let activeProfileFound = false;
         const isHeadless = !process.argv.includes('--gui') && !process.argv.includes('--no-headless');
@@ -1326,8 +1375,92 @@ async function main() {
         for (let i = 0; i < candidateProfilesToUse.length; i++) {
             const profileDir = candidateProfilesToUse[i];
             console.log(`\n==========================================`);
-            console.log(`[🔄] Đang thử Profile [${i + 1}/${candidateProfilesToUse.length}]: "${profileDir}" (Headless: ${isHeadless})`);
+            console.log(`[🔄] Đang xử lý Profile [${i + 1}/${candidateProfilesToUse.length}]: "${profileDir}"`);
             console.log(`==========================================`);
+
+            // TẦNG 1 & TẦNG 2: Ưu tiên HTTP/2 + Chrome BoringSSL TLS & SQLite Offline (không mở trình duyệt)
+            if (!isForceBrowser) {
+                let lastHttpStatus = 'missing_appstate';
+
+                // Tầng 1a: Kiểm tra & làm mới appstate sẵn có
+                console.log(`[🌐 TẦNG 1a] Probe & làm mới AppState qua HTTP/2 + Chrome TLS cho "${profileDir}"...`);
+                const probeExisting = await fbHttpSessionEngine.probeAndRefreshAppState(profileDir);
+                lastHttpStatus = probeExisting.status;
+
+                if (probeExisting.ok && Array.isArray(probeExisting.appState) && probeExisting.appState.length > 0) {
+                    console.log(`[✅ TẦNG 1a] AppState của "${profileDir}" còn sống và đã được làm mới (${probeExisting.appState.length} cookie, ~12MB RAM)!`);
+                    saveProfileAppStateToDisk(profileDir, probeExisting.appState);
+                    activeProfileFound = true;
+                    cookies = probeExisting.appState;
+                    break;
+                }
+
+                if (probeExisting.status === 'checkpoint' || probeExisting.status === 'captcha') {
+                    console.warn(`[🛑 TẦNG 1a] Profile "${profileDir}" đang dính ${probeExisting.status} (${probeExisting.url || ''}). Dừng ngay, không mở trình duyệt.`);
+                    continue;
+                }
+
+                // Tầng 1b: Đọc bất đồng bộ cookie offline từ SQLite của Brave (không spawn Brave)
+                console.log(`[🗄️ TẦNG 1b] Đọc SQLite Cookies offline của Brave cho "${profileDir}"...`);
+                const offline = await fbHttpSessionEngine.extractOfflineBraveCookiesAsync(profileDir, profilePath);
+                if (offline.hasV11KeyringCookies) {
+                    console.warn(`[⚠️ TẦNG 1b] Phát hiện cookie mã hóa chuẩn v11 (Keyring) cho "${profileDir}". Khi chạy --force-browser sẽ tự gắn --password-store=basic.`);
+                }
+                if (offline.hasSession && Array.isArray(offline.cookies) && offline.cookies.length > 0) {
+                    const probeOffline = await fbHttpSessionEngine.probeAndRefreshAppState(profileDir, offline.cookies);
+                    lastHttpStatus = probeOffline.status;
+                    if (probeOffline.ok && Array.isArray(probeOffline.appState) && probeOffline.appState.length > 0) {
+                        console.log(`[✅ TẦNG 1b] Khôi phục thành công AppState từ SQLite offline cho "${profileDir}"!`);
+                        saveProfileAppStateToDisk(profileDir, probeOffline.appState);
+                        activeProfileFound = true;
+                        cookies = probeOffline.appState;
+                        break;
+                    }
+                    if (probeOffline.status === 'checkpoint' || probeOffline.status === 'captcha') {
+                        console.warn(`[🛑 TẦNG 1b] Cookie offline của "${profileDir}" dính ${probeOffline.status}. Dừng ngay, không thử lại.`);
+                        continue;
+                    }
+                }
+
+                // Tầng 2: Đăng nhập lại nhẹ qua HTTP/2 + TLS (#PWD_BROWSER:5 + TOTP 2FA) có Circuit Breaker 30 phút
+                if (lastHttpStatus === 'logged_out' || lastHttpStatus === 'missing_appstate' || lastHttpStatus === 'encrypted_appstate') {
+                    const creds = getCredentialsForProfile(profileDir, i);
+                    if (creds.email && creds.password) {
+                        console.log(`[🔐 TẦNG 2] Thử HTTP Encrypted Re-Login (#PWD_BROWSER:5 + 2FA) cho "${profileDir}"...`);
+                        const relogin = await fbHttpSessionEngine.httpReLoginWith2FA(profileDir, creds);
+                        if (relogin.ok && Array.isArray(relogin.appState) && relogin.appState.length > 0) {
+                            console.log(`[✅ TẦNG 2] Đăng nhập lại qua HTTP/TLS thành công cho "${profileDir}"!`);
+                            saveProfileAppStateToDisk(profileDir, relogin.appState);
+                            activeProfileFound = true;
+                            cookies = relogin.appState;
+                            break;
+                        }
+                        console.warn(`[⚠️ TẦNG 2] Không thể khôi phục "${profileDir}" qua HTTP Login (trạng thái: ${relogin.status}${relogin.remainMs ? `, còn cooldown ${Math.ceil(relogin.remainMs / 60000)} phút` : ''}).`);
+                        if (relogin.status === 'captcha' || relogin.status === 'checkpoint') {
+                            continue;
+                        }
+                    } else {
+                        console.log(`[ℹ️ TẦNG 2] Bỏ qua HTTP Re-Login vì "${profileDir}" chưa cấu hình đủ Email/Password trong .env.`);
+                    }
+                } else {
+                    console.warn(`[⚠️ TẦNG 1] Không thể xác thực "${profileDir}" do trạng thái: ${lastHttpStatus}.`);
+                }
+            }
+
+            // PHƯƠNG ÁN B (Zero-Browser Daemon): Cấm mở trình duyệt khi chạy với --http-only
+            if (isHttpOnly) {
+                console.log(`[🛡️ ZERO-BROWSER] Cờ --http-only đang bật: KHÔNG khởi chạy Brave cho "${profileDir}" để bảo vệ RAM/CPU VPS.`);
+                continue;
+            }
+
+            // TẦNG 3 (Chỉ chạy khi Admin gọi tay CLI không gắn --http-only): Micro-Brave Fallback
+            const availMB = getAvailableMemoryMB();
+            if (!isForceBrowser && availMB < 350) {
+                console.warn(`[🛑 OOM-GUARD] RAM khả dụng chỉ còn ${availMB} MB (< 350 MB). Từ chối mở Brave cho "${profileDir}" (thêm --force-browser để ép mở).`);
+                continue;
+            }
+
+            console.log(`[🌐 TẦNG 3] Khởi chạy Micro-Brave Fallback cho "${profileDir}" (Headless: ${isHeadless}, MemAvailable: ${availMB} MB)...`);
 
             // Dọn dẹp lock files cũ của Profile để tránh lỗi SingletonLock của Chromium
             removeBraveLockFiles(profilePath, profileDir);
@@ -1368,28 +1501,55 @@ async function main() {
             let currentCookies = [];
 
             try {
-                console.log(`[+] Khởi chạy Playwright Persistent Context cho Profile: ${profileDir}`);
+                console.log(`[+] Khởi chạy Playwright Persistent Context (Micro-Brave) cho Profile: ${profileDir}`);
+                const browserArgs = [
+                    `--profile-directory=${profileDir}`,
+                    '--password-store=basic',
+                    '--disable-blink-features=AutomationControlled',
+                    '--no-sandbox',
+                    '--disable-setuid-sandbox',
+                    '--disable-dev-shm-usage',
+                    '--disable-infobars',
+                    '--disable-extensions',
+                    '--disable-component-extensions-with-background-pages',
+                    '--disable-background-networking',
+                    '--disable-sync',
+                    '--disable-translate',
+                    '--mute-audio',
+                    '--no-first-run',
+                    '--metrics-recording-only',
+                    '--disable-features=BraveRewards,BraveAds,BraveWallet,BraveNews,BraveAIChat,OptimizationHints,MediaRouter,Translate',
+                    '--renderer-process-limit=2',
+                    '--js-flags=--max-old-space-size=192',
+                    '--window-size=1440,900'
+                ];
+                if (isHeadless) {
+                    browserArgs.push('--disable-gpu');
+                }
+
                 currentBrowser = await chromium.launchPersistentContext(profilePath, {
                     headless: isHeadless,
                     executablePath: execPath || undefined,
                     ignoreDefaultArgs: ['--enable-automation'],
-                    args: [
-                        `--profile-directory=${profileDir}`,
-                        '--disable-blink-features=AutomationControlled',
-                        '--no-sandbox',
-                        '--disable-setuid-sandbox',
-                        '--disable-dev-shm-usage',
-                        '--disable-infobars',
-                        '--window-size=1440,900'
-                    ],
+                    args: browserArgs,
                     viewport: { width: 1440, height: 900 },
                     locale: 'vi-VN',
                     timezoneId: 'Asia/Ho_Chi_Minh',
                     env: env
                 });
 
+                if (isHeadless) {
+                    await currentBrowser.route('**/*', (route) => {
+                        const resType = route.request().resourceType();
+                        if (resType === 'image' || resType === 'media' || resType === 'font') {
+                            return route.abort();
+                        }
+                        return route.continue();
+                    }).catch(() => {});
+                }
+
                 await applyStealthToContext(currentBrowser);
-                await handleFacebookContinue(currentBrowser, 60000, i, profileDir);
+                await handleFacebookContinue(currentBrowser, 60000, i, profileDir, { isHeadless });
 
                 if (currentBrowser) {
                     currentCookies = await currentBrowser.cookies().catch(() => []);
@@ -1426,32 +1586,13 @@ async function main() {
                     };
                 });
 
-                const appstatesDir = path.join(__dirname, 'runtime', 'appstates');
-                if (!fs.existsSync(appstatesDir)) fs.mkdirSync(appstatesDir, { recursive: true });
-
-                const profileAppstatePath = path.join(appstatesDir, `appstate_${profileDir}.json`);
-                fs.writeFileSync(profileAppstatePath, JSON.stringify(profileAppState, null, 2), 'utf8');
-                console.log(`[💾] Đã lưu appstate riêng cho Profile "${profileDir}" tại: ${profileAppstatePath}`);
-                checkAndWarnDuplicateUid(profileAppState, profileDir, appstatesDir);
-                try {
-                    const accMgr = require('./src/managers/accountProfilesManager');
-                    if (accMgr && typeof accMgr.clearProfileCheckpoint === 'function') {
-                        accMgr.clearProfileCheckpoint(profileDir);
-                    }
-                } catch (e) {}
+                saveProfileAppStateToDisk(profileDir, profileAppState);
 
                 if (cookies.length === 0) {
                     cookies = currentCookies;
                     browser = currentBrowser;
-                    try {
-                        const activeInfoPath = path.join(__dirname, 'runtime', 'active_profile.json');
-                        fs.writeFileSync(activeInfoPath, JSON.stringify({ profileDir, updatedAt: new Date().toISOString() }, null, 2));
-                    } catch (e) {}
                     break;
                 }
-
-                await cleanupBrowser(currentBrowser, null, false, false);
-                currentBrowser = null;
             } else {
                 if (!hasXsCookie && hasUserCookie) {
                     console.warn(`[⚠️] Profile "${profileDir}" có c_user nhưng thiếu cookie xs (phiên chưa hoàn tất xác thực hoặc bị hủy).`);
@@ -1467,20 +1608,35 @@ async function main() {
         }
 
         if (!activeProfileFound || !cookies || cookies.length === 0) {
-            throw new Error("Tất cả các Profile Brave đều bị khóa, văng checkpoint, thiếu xs hoặc chưa đăng nhập Facebook.");
+            throw new Error("Tất cả các Profile đều bị khóa, văng checkpoint, thiếu xs hoặc chưa đăng nhập Facebook.");
         }
 
         const fbCookies = cookies.filter(c => 
-            c.domain.includes('facebook.com') || c.domain.includes('messenger.com')
+            (c.domain || '').includes('facebook.com') || (c.domain || '').includes('messenger.com')
         );
 
-        const hasUserCookie = fbCookies.some(c => c.name === 'c_user' || c.name === 'i_user');
-        const hasXsCookie = fbCookies.some(c => c.name === 'xs' && c.value && c.value.length > 5);
+        const hasUserCookie = fbCookies.some(c => {
+            const cName = c.key || c.name;
+            return cName === 'c_user' || cName === 'i_user';
+        });
+        const hasXsCookie = fbCookies.some(c => {
+            const cName = c.key || c.name;
+            return cName === 'xs' && c.value && c.value.length > 5;
+        });
         if (!hasUserCookie || !hasXsCookie) {
-            throw new Error("Không tìm thấy session đăng nhập Facebook hợp lệ (thiếu c_user hoặc xs). Vui lòng đăng nhập lại tài khoản trên Brave.");
+            throw new Error("Không tìm thấy session đăng nhập Facebook hợp lệ (thiếu c_user hoặc xs). Vui lòng đăng nhập lại tài khoản.");
         }
 
         console.log(`[+] Lấy thành công ${fbCookies.length} cookie Facebook (bao gồm cả session c_user và xs).`);
+        await saveAppStateAndExit(cookies, browser, spawnedBraveProc, isCDP, shouldCloseCDPBrowser, targetProfile);
+
+    } catch (err) {
+        console.error(`\n[-] LỖI XẢY RA: ${err.message}`);
+        console.log('[-] Nếu cần đăng nhập thủ công hoặc giải Captcha, hãy chạy trực tiếp: node export-appstate.js <Profile> --gui');
+        await cleanupBrowser(browser, spawnedBraveProc, isCDP, shouldCloseCDPBrowser);
+        process.exit(1);
+    }
+}
 
 function checkAndWarnDuplicateUid(appState, profileName, appstatesDir) {
     try {
@@ -1505,16 +1661,15 @@ function checkAndWarnDuplicateUid(appState, profileName, appstatesDir) {
 }
 
 async function saveAppStateAndExit(cookiesList, b, proc, cdp, closeCdp, targetProfile) {
-    const fbCookies = (cookiesList || []).filter(c => 
-        c.key ? (c.domain.includes('facebook.com') || c.domain.includes('messenger.com'))
-              : (c.domain.includes('facebook.com') || c.domain.includes('messenger.com'))
+    const fbCookies = (cookiesList || []).filter(c =>
+        c.domain.includes('facebook.com') || c.domain.includes('messenger.com')
     );
 
     const appState = fbCookies.map(c => {
         if (c.key) return c; // Đã đúng chuẩn FCA
         const domain = c.domain.startsWith('.') ? c.domain.substring(1) : c.domain;
-        const expires = c.expires && c.expires > 0 
-            ? new Date(c.expires * 1000).toUTCString() 
+        const expires = c.expires && c.expires > 0
+            ? new Date(c.expires * 1000).toUTCString()
             : new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toUTCString();
         return {
             key: c.name,
@@ -1536,7 +1691,7 @@ async function saveAppStateAndExit(cookiesList, b, proc, cdp, closeCdp, targetPr
     console.log(`\n[3] Ghi appstate.json vào:`);
     console.log(`   - ${APPSTATE_PATH}`);
     console.log(`   - ${LEGACY_APPSTATE_PATH}`);
-    
+
     if (!targetProfile) {
         fs.writeFileSync(APPSTATE_PATH, JSON.stringify(appState, null, 2), 'utf8');
         fs.writeFileSync(LEGACY_APPSTATE_PATH, JSON.stringify(appState, null, 2), 'utf8');
@@ -1551,12 +1706,12 @@ async function saveAppStateAndExit(cookiesList, b, proc, cdp, closeCdp, targetPr
         console.log(`[💾] Đã sao chép appstate riêng cho Profile "${targetProfile}" tại: ${profileAppstatePath}`);
         checkAndWarnDuplicateUid(appState, targetProfile, appstatesDir);
         try {
-            const accMgr = require('./src/managers/accountProfilesManager');
+            const accMgr = require(path.resolve(__dirname, 'src/managers/accountProfilesManager'));
             if (accMgr && typeof accMgr.clearProfileCheckpoint === 'function') {
                 accMgr.clearProfileCheckpoint(targetProfile);
             }
         } catch (e) {}
-        
+
         try {
             const activeInfoPath = path.join(__dirname, 'runtime', 'active_profile.json');
             fs.writeFileSync(activeInfoPath, JSON.stringify({ profileDir: targetProfile, updatedAt: new Date().toISOString() }, null, 2));
@@ -1576,16 +1731,6 @@ async function saveAppStateAndExit(cookiesList, b, proc, cdp, closeCdp, targetPr
 
     console.log('\n[4] Đã lưu appstate thành công. Hoàn tất!');
     process.exit(0);
-}
-
-        await saveAppStateAndExit(cookies, browser, spawnedBraveProc, isCDP, shouldCloseCDPBrowser, targetProfile);
-
-    } catch (err) {
-        console.error(`\n[-] LỖI XẢY RA: ${err.message}`);
-        console.log('[-] Vui lòng kiểm tra lại Google Brave và thiết lập debug port.');
-        await cleanupBrowser(browser, spawnedBraveProc, isCDP, shouldCloseCDPBrowser);
-        process.exit(1);
-    }
 }
 
 main();

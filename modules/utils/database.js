@@ -2,7 +2,11 @@ const sqlite3 = require('sqlite3').verbose();
 const path = require('path');
 const fs = require('fs');
 
-const DB_PATH = process.env.SQLITE_DB_PATH || path.resolve(__dirname, '../../runtime/bot.db');
+const ROOT_DIR = path.resolve(__dirname, '../..');
+const rawEnvDbPath = process.env.SQLITE_DB_PATH ? String(process.env.SQLITE_DB_PATH).trim() : '';
+const DB_PATH = rawEnvDbPath
+    ? (path.isAbsolute(rawEnvDbPath) ? rawEnvDbPath : path.resolve(ROOT_DIR, rawEnvDbPath))
+    : path.resolve(ROOT_DIR, 'runtime/bot.db');
 
 // Ensure parent directory exists
 const dir = path.dirname(DB_PATH);
@@ -25,14 +29,17 @@ function initializePool() {
             console.error('❌ Failed to open SQLite database:', err.message);
         } else {
             console.log('✅ SQLite database connected at:', DB_PATH);
-            // Optimization for SQLite high concurrency and low-resource VPS
-            db.run('PRAGMA journal_mode = WAL;');
-            db.run('PRAGMA busy_timeout = 5000;');
-            db.run('PRAGMA synchronous = NORMAL;');
-            db.run('PRAGMA foreign_keys = ON;');
-            db.run('PRAGMA cache_size = -2000;'); // ~2MB cache
-            db.run('PRAGMA temp_store = MEMORY;');
         }
+    });
+
+    // Enforce WAL & concurrency pragmas deterministically before queued queries run
+    db.serialize(() => {
+        db.run('PRAGMA journal_mode = WAL;');
+        db.run('PRAGMA busy_timeout = 5000;');
+        db.run('PRAGMA synchronous = NORMAL;');
+        db.run('PRAGMA foreign_keys = ON;');
+        db.run('PRAGMA cache_size = -2000;'); // ~2MB cache
+        db.run('PRAGMA temp_store = MEMORY;');
     });
 
     return db;

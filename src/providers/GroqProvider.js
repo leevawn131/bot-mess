@@ -2,18 +2,18 @@ const BaseProvider = require('./BaseProvider');
 const axios = require('axios');
 const path = require('path');
 const logger = require(path.resolve(__dirname, '../utils/logger'));
-require("dotenv").config();
+require("dotenv").config({ path: path.resolve(__dirname, '../../.env') });
 
 class GroqProvider extends BaseProvider {
     constructor() {
         super('Groq');
         this.apiKey = process.env.GROQ_APIKEY || '';
         this.baseUrl = 'https://api.groq.com/openai/v1/chat/completions';
-        this.defaultModel = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+        this.defaultModel = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
     }
 
     async chat(prompt, options = {}) {
-        const apiKey = options.apiKey || this.apiKey;
+        const apiKey = options.apiKey || this.apiKey || process.env.GROQ_APIKEY || '';
         if (!apiKey) {
             throw new Error('Groq API Key is missing in environment (GROQ_APIKEY)');
         }
@@ -61,6 +61,7 @@ class GroqProvider extends BaseProvider {
             model,
             messages,
             temperature: options.temperature ?? 0.7,
+            max_tokens: options.maxTokens || 800,
             response_format: options.jsonMode ? { type: 'json_object' } : undefined
         };
 

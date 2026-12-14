@@ -186,6 +186,9 @@ function formatCountdown(msLeft) {
 }
 
 function runModeSchedulerTick(api) {
+    if (lastRunSet.size > 2000) lastRunSet.clear();
+    if (lastWarnSet.size > 2000) lastWarnSet.clear();
+
     const schedules = readJsonFile(SCHEDULE_PATH, {});
     if (!schedules || typeof schedules !== "object") return;
 

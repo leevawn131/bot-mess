@@ -19,9 +19,6 @@ RUN npm ci --omit=dev
 
 COPY . .
 
-# Apply ws3-fca getThreadInfo patch to fix GraphQL response parsing
-RUN node patch-ws3fca.js
-
-EXPOSE 3000
+EXPOSE 3000 3001
 
 ENTRYPOINT ["node", "index.js"]

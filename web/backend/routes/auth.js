@@ -10,13 +10,67 @@ const {
 
 const router = express.Router();
 
+// ==========================================
+// [SEC-02] Bộ giới hạn chống Brute-Force Đăng Nhập (RAM Bounded)
+// ==========================================
+const LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 phút
+const MAX_FAILS_PER_ACCOUNT = 8;
+const MAX_FAILS_PER_IP = 20;
+const MAX_RATE_BUCKET_ENTRIES = 2000;
+const loginAttemptBuckets = new Map();
+
+function getClientIp(req) {
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+        return xff.split(',')[0].trim();
+    }
+    return String(req.ip || req.socket?.remoteAddress || 'unknown');
+}
+
+function pruneLoginBuckets(now) {
+    if (loginAttemptBuckets.size < MAX_RATE_BUCKET_ENTRIES) return;
+    for (const [k, v] of loginAttemptBuckets.entries()) {
+        if (now >= v.resetAt) loginAttemptBuckets.delete(k);
+    }
+    while (loginAttemptBuckets.size >= MAX_RATE_BUCKET_ENTRIES) {
+        const oldestKey = loginAttemptBuckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        loginAttemptBuckets.delete(oldestKey);
+    }
+}
+
+function getBucketState(key, now) {
+    const existing = loginAttemptBuckets.get(key);
+    if (!existing || now >= existing.resetAt) {
+        if (existing) loginAttemptBuckets.delete(key);
+        return null;
+    }
+    return existing;
+}
+
+function recordLoginFailure(key, now) {
+    pruneLoginBuckets(now);
+    const existing = getBucketState(key, now);
+    if (existing) {
+        existing.count += 1;
+        return existing;
+    }
+    const fresh = { count: 1, resetAt: now + LOGIN_WINDOW_MS };
+    loginAttemptBuckets.set(key, fresh);
+    return fresh;
+}
+
+router.resetLoginRateLimiter = function resetLoginRateLimiter() {
+    loginAttemptBuckets.clear();
+};
+
 /**
  * POST /api/auth/login
  * Đăng nhập bằng UID (Facebook PSID) và Mật khẩu đã tạo qua bot (!dangky <mat_khau>)
  */
 router.post('/login', async (req, res) => {
     try {
-        const { uid, password } = req.body;
+        const { uid, password } = req.body || {};
 
         if (!uid || !password) {
             return res.status(400).json({
@@ -27,6 +81,23 @@ router.post('/login', async (req, res) => {
 
         const cleanUid = String(uid).trim();
         const cleanPassword = String(password);
+        const now = Date.now();
+        const clientIp = getClientIp(req);
+        const ipKey = `ip:${clientIp}`;
+        const accKey = `acc:${clientIp}:${cleanUid}`;
+
+        const ipBucket = getBucketState(ipKey, now);
+        const accBucket = getBucketState(accKey, now);
+        if ((accBucket && accBucket.count >= MAX_FAILS_PER_ACCOUNT) || (ipBucket && ipBucket.count >= MAX_FAILS_PER_IP)) {
+            const resetAt = Math.max(accBucket?.resetAt || 0, ipBucket?.resetAt || 0);
+            const retryAfterSec = Math.max(1, Math.ceil((resetAt - now) / 1000));
+            res.setHeader('Retry-After', String(retryAfterSec));
+            return res.status(429).json({
+                success: false,
+                retryAfterSeconds: retryAfterSec,
+                message: `Bạn đã nhập sai mật khẩu quá nhiều lần! Vui lòng đợi ${Math.ceil(retryAfterSec / 60)} phút rồi thử lại.`
+            });
+        }
 
         // 1. Kiểm tra tài khoản trong bảng web_accounts
         const account = await db.get(
@@ -35,6 +106,8 @@ router.post('/login', async (req, res) => {
         );
 
         if (!account) {
+            recordLoginFailure(ipKey, now);
+            recordLoginFailure(accKey, now);
             return res.status(401).json({
                 success: false,
                 message: 'Tài khoản chưa được đăng ký trên Bot!\n👉 Vui lòng mở chat riêng 1-1 với Bot Messenger và gõ lệnh: !dangky <mật_khẩu>'
@@ -44,11 +117,16 @@ router.post('/login', async (req, res) => {
         // 2. So khớp mật khẩu với bcryptjs
         const isMatch = await bcrypt.compare(cleanPassword, account.password_hash);
         if (!isMatch) {
+            recordLoginFailure(ipKey, now);
+            recordLoginFailure(accKey, now);
             return res.status(401).json({
                 success: false,
                 message: 'Mật khẩu không chính xác! Vui lòng kiểm tra lại hoặc dùng lệnh !dangky trên bot để cập nhật mật khẩu mới.'
             });
         }
+
+        // Đăng nhập thành công -> Xóa bộ đếm lỗi của tài khoản này
+        loginAttemptBuckets.delete(accKey);
 
         // 3. Lấy tên hiển thị gần nhất của người dùng từ messenger_users
         const userProfile = await db.get(
@@ -303,8 +381,9 @@ router.get('/me', verifyTempToken, async (req, res) => {
 
         if (thread_id) {
             const user = await db.get(
-                `SELECT u.*, COALESCE(t.thread_name, '') AS cached_thread_name
+                `SELECT u.*, COALESCE(NULLIF(ajg.thread_name, ''), NULLIF(t.thread_name, ''), '') AS cached_thread_name
                  FROM messenger_users u
+                 LEFT JOIN account_joined_groups ajg ON u.thread_id = ajg.thread_id
                  LEFT JOIN thread_info_cache t ON u.thread_id = t.thread_id
                  WHERE u.thread_id = ? AND u.psid = ?`,
                 [thread_id, psid]
@@ -344,9 +423,10 @@ router.get('/me', verifyTempToken, async (req, res) => {
         });
 
     } catch (error) {
+        console.error('❌ [Auth Route] Lỗi /me:', error);
         return res.status(500).json({
             success: false,
-            message: error.message
+            message: 'Không thể kiểm tra phiên làm việc hiện tại.'
         });
     }
 });

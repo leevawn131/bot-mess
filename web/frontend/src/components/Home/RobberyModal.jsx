@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 
 export default function RobberyModal({ onBack, onClose }) {
-    const { profile, updateBalance } = useGame();
+    const { profile, updateBalance, updateEnergy } = useGame();
     const { gameToken } = useAuth();
     const token = gameToken || localStorage.getItem('darkwin_game_session_token');
 
@@ -44,6 +44,9 @@ export default function RobberyModal({ onBack, onClose }) {
             if (res.success) {
                 setStatusData(res);
                 setCooldownLeft(res.cooldownSeconds || 0);
+                if (res.currentEnergy !== undefined) {
+                    updateEnergy(res.currentEnergy, res.maxEnergy);
+                }
             }
         } catch (err) {
             console.error('Lỗi tải trạng thái cướp bóc:', err);
@@ -100,7 +103,7 @@ export default function RobberyModal({ onBack, onClose }) {
             }
             fetchStatus();
         } catch (err) {
-            const errData = err.response?.data || {};
+            const errData = err.data || err.response?.data || {};
             if (errData.status === 'fail') {
                 setRobResult({
                     type: 'bank',
@@ -154,7 +157,7 @@ export default function RobberyModal({ onBack, onClose }) {
             }
             fetchStatus();
         } catch (err) {
-            const errData = err.response?.data || {};
+            const errData = err.data || err.response?.data || {};
             if (errData.status === 'fail') {
                 setRobResult({
                     type: 'pvp',

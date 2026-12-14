@@ -5,7 +5,12 @@ const set = require('lodash/set');
 const fs = require('fs-extra');
 const request = require('request');
 const deasync = require('deasync');
+const path = require('path');
 const sqlite3 = require('sqlite3');
+
+const BOT_ROOT = path.resolve(__dirname, '../../../..');
+const HORIZON_DB_DIR = path.resolve(BOT_ROOT, 'Horizon_Database');
+const SYNTHETIC_DB_PATH = path.resolve(HORIZON_DB_DIR, 'SyntheticDatabase.sqlite');
 
 let BetterDB;
 try {
@@ -31,6 +36,9 @@ function waitFor(callbackFactory) {
 class Sqlite3Compat {
     constructor(filePath) {
         this.db = new sqlite3.Database(filePath);
+        try {
+            waitFor((done) => this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;", done));
+        } catch (_) {}
     }
 
     prepare(sql) {
@@ -53,15 +61,24 @@ class Sqlite3Compat {
     }
 }
 
-if (!fs.existsSync(process.cwd() + '/Horizon_Database')) {
-    fs.mkdirSync(process.cwd() + '/Horizon_Database');
-    fs.writeFileSync(process.cwd() + '/Horizon_Database/A_README.md', 'This folder is used by ChernobyL(NANI =)) ) to store data. Do not delete this folder or any of the files in it.', 'utf8');
+if (!fs.existsSync(HORIZON_DB_DIR)) {
+    fs.mkdirSync(HORIZON_DB_DIR, { recursive: true });
+    fs.writeFileSync(path.resolve(HORIZON_DB_DIR, 'A_README.md'), 'This folder is used by ChernobyL(NANI =)) ) to store data. Do not delete this folder or any of the files in it.', 'utf8');
 }
 var db;
 try {
-    db = BetterDB ? new BetterDB(process.cwd() + "/Horizon_Database/SyntheticDatabase.sqlite") : new Sqlite3Compat(process.cwd() + "/Horizon_Database/SyntheticDatabase.sqlite");
+    if (BetterDB) {
+        db = new BetterDB(SYNTHETIC_DB_PATH);
+        try {
+            db.pragma('journal_mode = WAL');
+            db.pragma('busy_timeout = 5000');
+            db.pragma('synchronous = NORMAL');
+        } catch (_) {}
+    } else {
+        db = new Sqlite3Compat(SYNTHETIC_DB_PATH);
+    }
 } catch (error) {
-    db = new Sqlite3Compat(process.cwd() + "/Horizon_Database/SyntheticDatabase.sqlite");
+    db = new Sqlite3Compat(SYNTHETIC_DB_PATH);
 }
 
 function Lset(key, value) {

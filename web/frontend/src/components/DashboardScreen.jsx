@@ -112,6 +112,12 @@ function DashboardContent() {
                         {selectedGame === 'taixiu' && <TaiXiuMultiplayer />}
                         {selectedGame === 'baucua' && <BauCua />}
                         {(selectedGame === 'cauca' || selectedGame === 'fishing') && <FishingLake />}
+                        {selectedGame === 'vongquay' && (
+                            <ComingSoon
+                                title="Vòng Quay Nhân Phẩm (Gacha)"
+                                description="Tính năng Vòng Quay Gacha đang được hoàn thiện và sẽ sớm ra mắt!"
+                            />
+                        )}
                     </div>
                 )}
 

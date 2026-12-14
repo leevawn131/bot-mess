@@ -88,19 +88,29 @@ async function runPhase4Tests() {
   assert.strictEqual(contextB.systemPrompt.includes('Sơn Tùng MTP'), false, 'Context B tuyệt đối KHÔNG ĐƯỢC chứa ký ức của User A');
   console.log('  ✅ Context User B được cô lập hoàn toàn, chỉ chứa ký ức của User B');
 
-  // 4. Kiểm thử Short-term Conversation History
-  console.log('\n--- 4. Kiểm thử Short-term Conversation History ---');
+  // 4. Kiểm thử Short-term Conversation History & Cô lập theo threadID (DB-04)
+  console.log('\n--- 4. Kiểm thử Short-term Conversation History (Thread Isolation DB-04) ---');
   await contextBuilder.recordConversation({
     botID: botUID,
+    threadID: testThread,
     senderID: userA,
     role: 'user',
     content: 'Chào Laya nha!'
   });
   await contextBuilder.recordConversation({
     botID: botUID,
+    threadID: testThread,
     senderID: userA,
     role: 'assistant',
     content: 'Chào bạn Nguyễn Văn A nha!'
+  });
+  // Ghi thêm 1 tin nhắn nhạy cảm ở Inbox riêng 1-1 (threadID === userA) để đảm bảo KHÔNG bị rò rỉ sang nhóm testThread
+  await contextBuilder.recordConversation({
+    botID: botUID,
+    threadID: userA,
+    senderID: userA,
+    role: 'user',
+    content: 'Bí mật tâm sự riêng tư ở Inbox 1-1 không được lộ ra nhóm!'
   });
 
   const updatedContextA = await contextBuilder.buildContext({
@@ -110,11 +120,25 @@ async function runPhase4Tests() {
     messageText: 'Hôm nay thế nào?'
   });
 
-  assert.strictEqual(updatedContextA.history.length, 2, 'Lịch sử hội thoại phải có 2 lượt');
+  assert.strictEqual(updatedContextA.history.length, 2, 'Lịch sử hội thoại trong nhóm chỉ được có đúng 2 lượt của nhóm đó');
   assert.strictEqual(updatedContextA.history[0].role, 'user', 'Lượt 1 là user');
   assert.strictEqual(updatedContextA.history[0].content, 'Chào Laya nha!', 'Nội dung lượt 1 khớp');
   assert.strictEqual(updatedContextA.history[1].role, 'assistant', 'Lượt 2 là assistant');
-  console.log('  ✅ Lưu và tải lịch sử hội thoại ngắn hạn (Short-term FIFO) thành công');
+  assert.strictEqual(
+    updatedContextA.history.some(h => h.content.includes('Bí mật tâm sự riêng tư')),
+    false,
+    'Tin nhắn Inbox 1-1 tuyệt đối không được rò rỉ sang nhóm chat!'
+  );
+
+  const dmContextA = await contextBuilder.buildContext({
+    threadID: userA,
+    senderID: userA,
+    botID: botUID,
+    messageText: 'Cậu còn nhớ chuyện mình vừa kể không?'
+  });
+  assert.strictEqual(dmContextA.history.length, 1, 'Inbox 1-1 chỉ chứa đúng lịch sử riêng của Inbox 1-1');
+  assert.ok(dmContextA.history[0].content.includes('Bí mật tâm sự riêng tư'));
+  console.log('  ✅ Lưu và cô lập lịch sử hội thoại ngắn hạn theo từng thread_id (DM vs Group) thành công 100%');
 
   console.log('\n🎉 TOÀN BỘ KIỂM THỬ PHASE 4 ĐÃ VƯỢT QUA 100%!');
 }

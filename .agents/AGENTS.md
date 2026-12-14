@@ -1,3 +1,5 @@
+# Universal Code Audit & Agent Directives
+
 # UNIVERSAL CODE AUDIT & AGENT DIRECTIVES
 
 ## CORE DIRECTIVE: DEEP CODE READ & MULTI-FILE AUDIT
@@ -24,28 +26,30 @@ Before providing any solution, refactor, or code fix, you MUST explicitly execut
 
 ## 2. STRICT PROJECT & ENVIRONMENT RULES
 - **FCA Protection:** NEVER modify any code inside the `includes/f` (or FCA related) directory. Treat it as read-only.
-- **Database Architecture (SQLite3):** 
-  - The database is SQLite3 and MUST always be referenced/stored in `/runtime` (or `bot.db`).
-  - Must ALWAYS enforce WAL mode (`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;`) to support concurrent web/bot reads and writes.
+- **Database Architecture (SQLite3):**
+  - Primary Economy/Group/Web DB: `runtime/bot.db` (fallback root `bot.db` only if `runtime/bot.db` does not exist).
+  - AI Agent & Social Memory DB: `runtime/social_engine.sqlite`.
+  - Both SQLite databases MUST ALWAYS enforce WAL mode (`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;`) to support concurrent web/bot reads and writes.
   - Never use synchronous heavy blocking queries on the main thread.
 - **Message Stats & RAM Debounce:**
   - `message_stats.json` is the persistent storage.
   - Runtime counts MUST be handled in RAM via Debounce Buffer and flushed to file periodically. Do NOT write to disk on every single incoming message.
 - **Chrome & Cookie Usage:** Chrome/Brave on this Ubuntu environment is ONLY used for extracting cookies/sessions via `extractor.lock`. DO NOT attempt to create, spawn, or install another Chrome instance.
-- **Testing & Process Termination:** 
+- **Testing & Process Termination:**
   - ALWAYS kill/terminate any test processes immediately after running tests.
   - DO NOT automatically restart the main bot process on your own.
   - NEVER execute `node index.js` to run test bots. Let the user run `node index.js` manually. (Other test commands or scripts are allowed).
-- **Data Protection:** Don't touch `bot-mess/config.json` and `.env`.
+- **Data Protection:** NEVER modify or expose `bot-mess/config.json`, `.env`, `runtime/appstate.json`, or `runtime/appstates/`.
 - **Prefix:** Don't hardcode prefixes; dynamically load from configuration.
 - **No Fake Data:** NEVER fabricate, hardcode mock/fake data, or simulate game/API responses (e.g., fake shop, fake weather, fake results). If a feature cannot be implemented with real APIs or real data, MUST STOP and explicitly report/consult the user.
 - **UNIVERSAL PATH RESOLUTION (GLOBAL __dirname MANDATE):**
   - APPLIES TO: Entire `bot-mess` project and `web/` subsystem.
-  - STRICTLY FORBIDDEN: NEVER use naked relative paths (`./`, `../`) or `process.cwd()` when reading/writing files or opening SQLite databases.
+  - STRICTLY FORBIDDEN: NEVER use naked relative filesystem paths (`./`, `../`) or `process.cwd()` when reading/writing files or opening SQLite databases.
   - MANDATORY PATTERN: Always anchor with `path.resolve(__dirname, ...)`:
-    * For Bot Modules: Anchor to `bot-mess/` root.
-    * For Web Backend (`web/backend/...`): Anchor to root via `path.resolve(__dirname, "../../")`.
-  - Database Anchor: Always verify and open the actual SQLite database file of `bot-mess` (check `runtime/` or root `bot.db` using `fs.existsSync`).
+    * For Bot Modules: Anchor to `bot-mess/` root (e.g. `path.resolve(__dirname, "../../..")` from `modules/commands/<category>/`).
+    * For Web Backend root files (`web/backend/server.js`, `app.js`): Anchor to `bot-mess/` root via `path.resolve(__dirname, "../..")`.
+    * For Web Backend subdirectories (`web/backend/{config,middleware,routes,services}/*`): Anchor to `bot-mess/` root via `path.resolve(__dirname, "../../..")` (or import `BOT_ROOT` / `DB_PATH` from `web/backend/config/paths.js`).
+  - Database Anchor: Always verify and open the actual SQLite database file of `bot-mess` (`runtime/bot.db` via `fs.existsSync`, anchored with `path.resolve(__dirname, ...)`).
 
 ---
 
@@ -53,7 +57,7 @@ Before providing any solution, refactor, or code fix, you MUST explicitly execut
 When performing a code audit or refactoring, the agent MUST explicitly inspect and flag:
 - **Memory Leak Risks:** Unbounded arrays/objects, global caches without TTL/size eviction, accumulating event listeners (`emitter.on` inside message loops), and unclosed database handles.
 - **Event Loop Blocking (Single Core CPU):** Any usage of `fs.readFileSync`, `fs.writeFileSync`, CPU-heavy regex, large JSON parsing inside hot message paths, or blocking loops that can stall the bot/web response.
-- **AI Social Engine Isolation:** Ensure AI chat (Groq/Cloud) is strictly conversational (Meta AI style), isolated from command processing. Ensure UID global memory is unified while conversation history and relationships remain character-scoped.
+- **AI Social Engine Isolation:** Ensure AI chat (Groq/Cloud) is strictly conversational (Meta AI style), isolated from command processing. Ensure UID global memory is unified while conversation history is scoped per `(character_uid, thread_id, user_uid)` and relationships remain character-scoped.
 - **Process Boundaries:** Web logic and Bot logic must be cleanly separated to prevent a crash on the Web API from taking down the FCA bot daemon.
 
 ---
@@ -75,15 +79,15 @@ When performing a code audit or refactoring, the agent MUST explicitly inspect a
   - **File:** `[Path]`
   - **Target Logic:** [What specific logic is being changed]
   - **Code Replacement:** Show the exact code block to replace and the new code block.
-- **Missing File Gatekeeping:** If a function or variable is referenced but its definition exists in a file NOT provided in the prompt, **STOP IMMEDIATELY** and request the missing file before offering a partial solution.
+- **Proactive Context Verification:** If a function, table, or variable is referenced whose definition resides in another workspace file not yet inspected, proactively read and verify that file using `read_file` / search tools before modifying code. If a required external file, API specification, or credential does not exist in the workspace, **STOP IMMEDIATELY** and consult the user rather than guessing.
 
 ---
 
 ## 6. WEB GAME & DASHBOARD EXTENSION RULES (MANDATORY FOR `web/`)
 - **Directory Structure:**
   - All web code MUST reside strictly inside `web/` (`web/backend/` for Express API, `web/frontend/` for Vite + React).
-  - Web backend shares the same SQLite database (`bot.db`) as the bot via relative path.
-- **Banned Bloatware:** 
+  - Web backend shares the same SQLite database (`runtime/bot.db`) as the bot via `path.resolve(__dirname, ...)` anchored in `web/backend/config/paths.js` (never via `process.cwd()` or naked relative paths).
+- **Banned Bloatware:**
   - STRICTLY FORBIDDEN: Prisma, TypeORM, Sequelize, Next.js, Socket.io, or heavy UI component libraries.
   - ONLY use lightweight native libraries: `express`, `jsonwebtoken`, `bcryptjs`, `cors`, `better-sqlite3` (or `sqlite3`).
 - **Economy & Server Isolation Architecture:**

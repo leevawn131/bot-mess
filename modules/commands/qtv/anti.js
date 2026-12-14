@@ -1,7 +1,10 @@
 const fs = require('fs-extra');
 const path = require('path');
-const { toAdminIdList } = require('../../utils/checkPermission');
-const { getThreadInfoCached } = require('../../utils/threadInfo');
+const { toAdminIdList } = require(path.resolve(__dirname, '../../utils/checkPermission'));
+const { getThreadInfoCached } = require(path.resolve(__dirname, '../../utils/threadInfo'));
+
+const ANTI_DATA_DIR = path.resolve(__dirname, '../../data/anti');
+const ANTI_FILE_PATH = path.join(ANTI_DATA_DIR, 'antiFile.json');
 
 // Canonical warning keys are `warn.theme`, `warn.spam`, etc.  Some older data
 // used `warn.antitheme`; retain it only as a fallback while migrating on write.
@@ -23,8 +26,8 @@ module.exports = {
   usage: '\n!anti ➔ Mở menu cấu hình Bật/Tắt và Cảnh báo các chế độ bảo vệ\n!anti [tên_anti] ➔ Bật/Tắt nhanh một tính năng bảo vệ\n!anti spam config ➔ Mở menu cấu hình giới hạn số lượng spam tin nhắn\n━━━━━━━━━━━━━\n📌 Danh sách các tính năng bảo vệ:\n• namebox: Chống đổi tên nhóm\n• avtbox: Chống đổi ảnh nhóm\n• out: Chống tự ý thoát nhóm\n• join: Cấm thành viên mới tham gia\n• theme: Chống đổi theme/icon\n• spam: Chống spam tin nhắn/sticker/emoji/ảnh\n• resend: Chống gỡ tin nhắn\n• spamb: Chống spam lệnh Bot\n• tagall: Chống tag all\n• bietdanh: Chống đổi biệt danh',
 
   execute: async ({ api, event, args, Threads, Users }) => {
-    const a_ = './modules/data/anti';
-    const fileAnti = path.join(a_, 'antiFile.json');
+    const a_ = ANTI_DATA_DIR;
+    const fileAnti = ANTI_FILE_PATH;
     if (!fs.existsSync(a_)) fs.mkdirSync(a_, { recursive: true });
     if (!fs.existsSync(fileAnti)) fs.writeFileSync(fileAnti, JSON.stringify({}));
 
@@ -134,7 +137,7 @@ module.exports = {
       const choices = replyTokens.filter(token => /^\d+$/.test(token)).map(Number);
       if (choices.length === 0) return api.sendMessage('❌ Lựa chọn không hợp lệ.', threadID, String(messageReply.messageID));
 
-      const fileAnti = path.join('./modules/data/anti', 'antiFile.json');
+      const fileAnti = ANTI_FILE_PATH;
       let D_ = JSON.parse(fs.readFileSync(fileAnti, 'utf-8') || '{}');
       if (!D_[threadID]) D_[threadID] = {};
 
@@ -184,7 +187,7 @@ module.exports = {
 
   handleEvent: async ({ api, event, Threads, Users }) => {
     try {
-      const fileAnti = path.join('./modules/data/anti', 'antiFile.json');
+      const fileAnti = ANTI_FILE_PATH;
       if (!fs.existsSync(fileAnti)) return;
       const D_ = JSON.parse(fs.readFileSync(fileAnti, 'utf-8') || '{}');
       const threadID = event.threadID;
@@ -223,7 +226,7 @@ module.exports = {
 };
 
 // helpers
-async function processToggle(x_, threadID, Threads, api, fileAnti = path.join('./modules/data/anti', 'antiFile.json')) {
+async function processToggle(x_, threadID, Threads, api, fileAnti = ANTI_FILE_PATH) {
   let D_ = JSON.parse(fs.readFileSync(fileAnti, 'utf-8') || '{}');
   if (!D_[threadID]) D_[threadID] = {};
   if (['join', 'out', 'spam', 'resend', 'spamb', 'bietdanh'].includes(x_)) {
@@ -384,7 +387,7 @@ async function antiSpam(api, event, Threads, Users) {
       return;
     }
 
-    const fileAnti = path.join('./modules/data/anti', 'antiFile.json');
+    const fileAnti = ANTI_FILE_PATH;
     let D_ = {};
     if (fs.existsSync(fileAnti)) {
       try { D_ = JSON.parse(fs.readFileSync(fileAnti, 'utf-8') || '{}'); } catch (e) { }
@@ -440,7 +443,7 @@ async function antiSpam(api, event, Threads, Users) {
       userSpamType.count++;
       if (userSpamType.count >= limit && currentTime - userSpamType.start <= timeLimitMs) {
         const typeNames = { text: "tin nhắn thường", icon: "icon/emoji", sticker: "sticker", image: "ảnh/media" };
-        const fileAnti = path.join('./modules/data/anti', 'antiFile.json');
+        const fileAnti = ANTI_FILE_PATH;
         let D_ = {};
         if (fs.existsSync(fileAnti)) {
           try { D_ = JSON.parse(fs.readFileSync(fileAnti, 'utf-8') || '{}'); } catch (e) { }
@@ -468,11 +471,16 @@ async function reSend({ event: e, api: a, client: t, Users: s }) {
     const i = global.data?.threadData?.get(e.threadID) || {};
     if ((void 0 === i.resend || i.resend != 0) && e.senderID != a.getCurrentUserID()) {
       if (e.type !== 'message_unsend') {
+        if (global.logMessage.size >= 500) {
+          const oldestKey = global.logMessage.keys().next().value;
+          if (oldestKey !== undefined) global.logMessage.delete(oldestKey);
+        }
         global.logMessage.set(e.messageID, { msgBody: e.body, attachment: e.attachments });
       }
       if (e.type === 'message_unsend') {
         const m = global.logMessage.get(e.messageID);
         if (!m) return;
+        global.logMessage.delete(e.messageID);
         let name = 'Người dùng';
         if (s && typeof s.getNameUser === 'function') {
           try { name = await s.getNameUser(e.senderID); } catch (err) { }
@@ -480,17 +488,33 @@ async function reSend({ event: e, api: a, client: t, Users: s }) {
         if (!m.attachment || m.attachment.length === 0) {
           return a.sendMessage(`${name} vừa gỡ tin nhắn: ${m.msgBody || 'Không có nội dung văn bản'}`, e.threadID);
         } else {
-          const request = require('request'); const axios = require('axios'); const { writeFileSync, createReadStream } = require('fs-extra');
-          let tcount = 0; let smsg = { body: `${name} vừa gỡ ${m.attachment.length} tệp đính kèm.${m.msgBody ? `\n\nNội dung: ${m.msgBody}` : ''}`, attachment: [] };
+          const axios = require('axios');
+          const { writeFileSync, createReadStream, mkdirSync, existsSync, unlinkSync } = require('fs-extra');
+          const resendCacheDir = path.resolve(__dirname, '../../../cache');
+          if (!existsSync(resendCacheDir)) mkdirSync(resendCacheDir, { recursive: true });
+          let tcount = 0;
+          const tempFiles = [];
+          const smsg = { body: `${name} vừa gỡ ${m.attachment.length} tệp đính kèm.${m.msgBody ? `\n\nNội dung: ${m.msgBody}` : ''}`, attachment: [] };
           for (const f of m.attachment) {
+            if (!f?.url) continue;
             tcount++;
-            const pathname = (await request.get(f.url)).uri.pathname;
-            const ext = pathname.substring(pathname.lastIndexOf('.') + 1);
-            const p = __dirname + `/cache/${tcount}.${ext}`;
-            const y = (await axios.get(f.url, { responseType: 'arraybuffer' })).data;
-            writeFileSync(p, Buffer.from(y, 'utf-8')); smsg.attachment.push(createReadStream(p));
+            let ext = 'bin';
+            try {
+              const rawExt = path.extname(new URL(f.url).pathname).replace(/^\./, '');
+              if (rawExt && /^[a-zA-Z0-9]{1,8}$/.test(rawExt)) ext = rawExt;
+            } catch (_) {}
+            const p = path.join(resendCacheDir, `resend_${Date.now()}_${tcount}.${ext}`);
+            const y = (await axios.get(f.url, { responseType: 'arraybuffer', timeout: 15000 })).data;
+            writeFileSync(p, Buffer.from(y));
+            tempFiles.push(p);
+            smsg.attachment.push(createReadStream(p));
           }
-          a.sendMessage(smsg, e.threadID);
+          await a.sendMessage(smsg, e.threadID);
+          setTimeout(() => {
+            for (const fp of tempFiles) {
+              try { if (existsSync(fp)) unlinkSync(fp); } catch (_) {}
+            }
+          }, 20000);
         }
       }
     }
@@ -522,7 +546,7 @@ async function antiSpamBot(event, Threads, api) {
       _s[senderID].count = 0;
       _s[senderID].startTime = now;
       global.spamBotCooldown.set(String(senderID), now + 300000);
-      const fileAnti = path.join('./modules/data/anti', 'antiFile.json');
+      const fileAnti = ANTI_FILE_PATH;
       let D_ = {};
       if (fs.existsSync(fileAnti)) {
         try { D_ = JSON.parse(fs.readFileSync(fileAnti, 'utf-8') || '{}'); } catch (e) { }
@@ -536,7 +560,7 @@ async function antiSpamBot(event, Threads, api) {
 }
 
 async function sendSpamConfigMenu(api, threadID, senderID) {
-  const fileAnti = path.join('./modules/data/anti', 'antiFile.json');
+  const fileAnti = ANTI_FILE_PATH;
   let D_ = {};
   if (fs.existsSync(fileAnti)) {
     try { D_ = JSON.parse(fs.readFileSync(fileAnti, 'utf-8') || '{}'); } catch (e) { }
@@ -588,7 +612,7 @@ async function handleSpamConfigReply(api, event, hr) {
     return api.sendMessage('❌ Cú pháp reply không hợp lệ. Vui lòng nhập theo cặp: <Số thứ tự> <Số lượng/Thời gian> (Ví dụ: 1 5 5 10).', threadID, String(messageReply.messageID));
   }
 
-  const fileAnti = path.join('./modules/data/anti', 'antiFile.json');
+  const fileAnti = ANTI_FILE_PATH;
   let D_ = {};
   if (fs.existsSync(fileAnti)) {
     try { D_ = JSON.parse(fs.readFileSync(fileAnti, 'utf-8') || '{}'); } catch (e) { }

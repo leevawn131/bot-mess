@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS relationships (
 CREATE TABLE IF NOT EXISTS conversation_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     character_uid TEXT,
+    thread_id TEXT DEFAULT '',
     user_uid TEXT,
     role TEXT,
     content TEXT,
@@ -102,3 +103,9 @@ CREATE TABLE IF NOT EXISTS world_state (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_memories_user_uid ON memories (user_uid);
+CREATE INDEX IF NOT EXISTS idx_conv_char_user_time ON conversation_history (character_uid, user_uid, created_at);
+CREATE INDEX IF NOT EXISTS idx_secrets_char_user ON secrets (character_uid, user_uid);
+CREATE INDEX IF NOT EXISTS idx_shared_events_user ON shared_events (user_uid, created_at);
+CREATE INDEX IF NOT EXISTS idx_diaries_char_user ON character_diaries (character_uid, user_uid, created_at);

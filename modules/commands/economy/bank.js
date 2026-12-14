@@ -5,7 +5,7 @@ const { getBotConfig } = require('../../utils/envConfig');
 const { info, warn, error } = require('../../utils/logger');
 const { getThreadInfoCached } = require('../../utils/threadInfo');
 const { parseMoneyAmount } = require('../../utils/parseMoney');
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 // ID CỦA BOSS (Trả tiền lãi cho người gửi tiết kiệm)
 function getBossID() {
@@ -188,10 +188,14 @@ module.exports = {
                     );
                 }
 
-                // Kiểm tra điều kiện 2: Đã dùng lệnh check sau khi gửi chưa
-                if (lastCheck < lastDeposit) {
+                // Kiểm tra điều kiện 2: Nếu đang có tiền lãi chưa chốt (>= 1 chu kỳ 24h ở ngày khác), yêu cầu check lãi trước khi rút
+                const lastCheckDayForWithdraw = getDateString(lastCheck);
+                const pendingInterestDays = lastCheckDayForWithdraw !== nowDay
+                    ? Math.max(0, Math.floor((now - lastCheck) / (1000 * 60 * 60 * 24)))
+                    : 0;
+                if (pendingInterestDays >= 1) {
                     return api.sendMessage(
-                        `⚠️ VUI LÒNG CHECK TRƯỚC KHI RÚT!\n━━━━━━━━━━━━━\n💡 Gõ ${prefix}bank check để cập nhật lãi\n➡️ Sau đó mới rút tiền được`,
+                        `⚠️ VUI LÒNG CHECK TRƯỚC KHI RÚT!\n━━━━━━━━━━━━━\n💡 Gõ ${prefix}bank check để cập nhật lãi (${pendingInterestDays} ngày)\n➡️ Sau đó mới rút tiền được`,
                         threadID,
                         messageID
                     );
@@ -273,7 +277,8 @@ module.exports = {
                 let newBalance = balance;
 
                 if (daysPassed >= 1) {
-                    // Tính lãi kép: balance × (1 + 0.05)^n
+                    // Tính lãi kép: balance × (1 + 0.05)^n, tiến mốc last_bank_check đúng bội số 24h để không mất giờ lẻ (DB-08)
+                    const nextCheckTime = new Date(lastCheck.getTime() + daysPassed * 24 * 60 * 60 * 1000);
                     newBalance = Math.floor(balance * Math.pow(1.05, daysPassed));
                     interestEarned = newBalance - balance;
 
@@ -283,7 +288,7 @@ module.exports = {
                             // Cập nhật số dư mới
                             await connection.execute(
                                 'UPDATE bank_accounts SET balance = ?, last_bank_check = ? WHERE thread_id = ? AND psid = ?',
-                                [newBalance, now, String(threadID), senderID]
+                                [newBalance, nextCheckTime, String(threadID), senderID]
                             );
 
                             // Đồng bộ bank pool theo tổng thực tế
@@ -306,20 +311,21 @@ module.exports = {
                             await connection.rollback();
                             throw err;
                         }
+                    } else {
+                        await connection.execute(
+                            'UPDATE bank_accounts SET last_bank_check = ? WHERE thread_id = ? AND psid = ?',
+                            [nextCheckTime, String(threadID), senderID]
+                        );
                     }
-                } else {
-                    // Chỉ cập nhật thời gian check (không có lãi)
-                    await connection.execute(
-                        'UPDATE bank_accounts SET last_bank_check = ? WHERE thread_id = ? AND psid = ?',
-                        [now, String(threadID), senderID]
-                    );
                 }
+                // [DB-08] Khi chưa đủ 24h (daysPassed < 1), TUYỆT ĐỐI KHÔNG ghi đè last_bank_check = now để tránh reset đồng hồ lãi!
 
-                // Tính thời gian đến ngày tiếp theo
+                // Tính thời gian thực tế đến kỳ lãi 24h tiếp theo (kết hợp điều kiện qua ngày mới)
                 const tomorrowStart = new Date(now);
                 tomorrowStart.setDate(tomorrowStart.getDate() + 1);
                 tomorrowStart.setHours(0, 0, 0, 0);
-                const hoursUntilNextDay = Math.ceil((tomorrowStart - now) / (1000 * 60 * 60));
+                const nextCycleAt = Math.max(tomorrowStart.getTime(), lastCheck.getTime() + 24 * 60 * 60 * 1000);
+                const hoursUntilNextDay = Math.max(1, Math.ceil((nextCycleAt - now.getTime()) / (1000 * 60 * 60)));
 
                 return api.sendMessage(
                     `🏦 TÀI KHOẢN NGÂN HÀNG\n━━━━━━━━━━━━━\n👤 ${userName}\n💰 Số dư: ${newBalance.toLocaleString('vi-VN')}\n📊 Lãi suất: 5%/ngày\n⏰ Lãi kế tiếp: ~${hoursUntilNextDay}h\n━━━━━━━━━━━━━\n💡 Dùng ${prefix}bank rut để rút tiền`,

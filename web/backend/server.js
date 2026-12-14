@@ -1,10 +1,14 @@
-require('dotenv').config();
+const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 const http = require('http');
 const app = require('./app');
 const db = require('./config/db');
 const { DB_PATH } = require('./config/paths');
+const taixiuRoom = require('./services/taixiuRoom');
+const baucuaRoom = require('./services/baucuaRoom');
 
-const PORT = parseInt(process.env.WEB_PORT || process.env.PORT || '3001', 10);
+// [SEC-02] Tách riêng WEB_PORT (mặc định 3001) để không xung đột với PORT=3000 của Messenger Bot
+const PORT = parseInt(process.env.WEB_PORT || '3001', 10);
 const HOST = process.env.WEB_HOST || '0.0.0.0';
 
 // Khởi tạo kết nối SQLite WAL
@@ -23,6 +27,10 @@ server.listen(PORT, HOST, () => {
 // Xử lý đóng kết nối an toàn khi tắt tiến trình (Graceful Shutdown)
 async function gracefulShutdown(signal) {
     console.log(`\n🛑 [Shutdown] Nhận tín hiệu ${signal}. Đang đóng Web Backend an toàn...`);
+    try {
+        if (typeof taixiuRoom.shutdownAllRooms === 'function') taixiuRoom.shutdownAllRooms();
+        if (typeof baucuaRoom.shutdownAllRooms === 'function') baucuaRoom.shutdownAllRooms();
+    } catch (_) {}
     server.close(async () => {
         console.log('🚪 [HTTP Server] Đã dừng tiếp nhận kết nối mới.');
         await db.close();

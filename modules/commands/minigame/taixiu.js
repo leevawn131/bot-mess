@@ -8,7 +8,7 @@ const {
 } = require("../../utils/minigameLimiter");
 const { recordAction } = require("../../utils/questSystem");
 const { parseMoneyAmount } = require("../../utils/parseMoney");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 const TAX_RATE = 0.05;
 const AUTO_CLOSE_MS = 3 * 60 * 1000;
@@ -39,10 +39,7 @@ function normalizeChoice(str) {
 // Hàm đọc config thủ công an toàn
 function getDBConfig() {
   try {
-    let configPath = path.join(process.cwd(), "config.json");
-    if (!fs.existsSync(configPath)) {
-      configPath = path.join(__dirname, "../../config.json");
-    }
+    const configPath = path.resolve(__dirname, "../../../config.json");
     if (!fs.existsSync(configPath)) return { type: "sqlite" };
     const configFile = JSON.parse(fs.readFileSync(configPath, "utf8"));
     const db = configFile.database || {};

@@ -142,10 +142,12 @@ async function addWarning(api, threadID, userID, reason = "Nhắc nhở chú ý 
         if (currentCount >= 3) {
             // Kick người dùng
             try {
-                // Tắt tạm thời các sự kiện leave nếu có thể
-                if (global.leaveEventSuppressByThread) {
-                    global.leaveEventSuppressByThread[tid] = Date.now() + 15000;
-                }
+                // Tắt tạm thời các sự kiện leave trong 15s khi bot kick
+                const suppressUntil = Date.now() + 15000;
+                global.leaveEventSuppressByThread = global.leaveEventSuppressByThread || {};
+                global.suppressLeaveMap = global.suppressLeaveMap || {};
+                global.leaveEventSuppressByThread[tid] = suppressUntil;
+                global.suppressLeaveMap[tid] = suppressUntil;
                 await kickUser(api, uid, tid);
                 await execute("DELETE FROM user_warnings WHERE thread_id = ? AND user_id = ?", [tid, uid]);
                 api.sendMessage(

@@ -3,7 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const { checkCooldown } = require('../../utils/cooldown');
 const { getThreadInfoCached } = require('../../utils/threadInfo');
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 // ID CỦA BẠN (Sẽ bị loại khỏi danh sách xếp hạng)
 const BOSS_ID = "100037351338722";

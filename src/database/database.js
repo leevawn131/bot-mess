@@ -68,7 +68,21 @@ class Database {
             const sql = fs.readFileSync(schemaPath, 'utf8');
             this.db.exec(sql, (err) => {
                 if (err) return reject(err);
-                resolve();
+                this.db.all('PRAGMA table_info(conversation_history);', (pragmaErr, cols) => {
+                    if (pragmaErr) return reject(pragmaErr);
+                    const hasThreadId = Array.isArray(cols) && cols.some(c => c.name === 'thread_id');
+                    const createIdxSql = 'CREATE INDEX IF NOT EXISTS idx_conv_char_thread_user_time ON conversation_history (character_uid, thread_id, user_uid, created_at);';
+                    if (hasThreadId) {
+                        this.db.run(createIdxSql, (idxErr) => idxErr ? reject(idxErr) : resolve());
+                    } else {
+                        this.db.run("ALTER TABLE conversation_history ADD COLUMN thread_id TEXT DEFAULT '';", (alterErr) => {
+                            if (alterErr && !String(alterErr.message || '').includes('duplicate column')) {
+                                return reject(alterErr);
+                            }
+                            this.db.run(createIdxSql, (idxErr) => idxErr ? reject(idxErr) : resolve());
+                        });
+                    }
+                });
             });
         });
     }

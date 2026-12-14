@@ -52,13 +52,18 @@ class IdempotencyRepository {
         result = existing.result_json ? JSON.parse(existing.result_json) : null;
       } catch (_) {}
 
-      // Nếu đang processing nhưng đã quá 60s -> coi như worker cũ bị crash, cho phép re-claim
-      if (existing.status === 'PROCESSING' && (now - Number(existing.created_at)) > 60000) {
-        await execute(
-          `UPDATE agent_action_log SET status = 'PROCESSING', updated_at = ? WHERE idempotency_key = ?`,
-          [now, key]
+      // Nếu đang processing nhưng đã quá 60s -> coi như worker cũ bị crash, dùng CAS atomic để re-claim duy nhất 1 luồng
+      if (existing.status === 'PROCESSING' && (now - Number(existing.updated_at || existing.created_at)) > 60000) {
+        const reclaimRes = await execute(
+          `UPDATE agent_action_log
+           SET status = 'PROCESSING', updated_at = ?
+           WHERE idempotency_key = ? AND status = 'PROCESSING' AND updated_at = ?`,
+          [now, key, existing.updated_at]
         );
-        return { acquired: true, recovered: true };
+        const reclaimed = (reclaimRes && (reclaimRes.changes || reclaimRes.affectedRows)) || 0;
+        if (reclaimed === 1) {
+          return { acquired: true, recovered: true };
+        }
       }
 
       return {

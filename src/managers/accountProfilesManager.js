@@ -1,26 +1,51 @@
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
-const { execute } = require('../../modules/utils/database');
-const { ensureAccountClusterSchema } = require('../../modules/utils/accountSchema');
+const { spawn } = require('child_process');
+const { execute } = require(path.resolve(__dirname, '../../modules/utils/database'));
+const { ensureAccountClusterSchema } = require(path.resolve(__dirname, '../../modules/utils/accountSchema'));
+const deviceVault = require(path.resolve(__dirname, '../utils/deviceVault'));
+const fbHttpSessionEngine = require(path.resolve(__dirname, '../utils/fbHttpSessionEngine'));
 
-const CONFIG_PATH = path.join(__dirname, '../../runtime/account_profiles.json');
-const APPSTATE_PATH = path.join(__dirname, '../../runtime/appstate.json');
-const ACTIVE_PROFILE_PATH = path.join(__dirname, '../../runtime/active_profile.json');
+const CONFIG_PATH = path.resolve(__dirname, '../../runtime/account_profiles.json');
+const APPSTATE_PATH = path.resolve(__dirname, '../../runtime/appstate.json');
+const ACTIVE_PROFILE_PATH = path.resolve(__dirname, '../../runtime/active_profile.json');
+const EXTRACTOR_LOCK_DIR = path.resolve(__dirname, '../../runtime/extractor.lock');
 
 class AccountProfilesManager {
   constructor() {
     this.config = null;
+    this._lastCheckAt = 0;
+    this._lastMtimeMs = 0;
   }
 
-  loadConfig() {
+  loadConfig(forceReload = false) {
+    const now = Date.now();
+    if (!forceReload && this.config && Array.isArray(this.config.clusters) && this.config.clusters.length > 0) {
+      if (now - this._lastCheckAt < 2000) {
+        return this.config;
+      }
+      this._lastCheckAt = now;
+      try {
+        const stat = fs.statSync(CONFIG_PATH);
+        if (stat.mtimeMs === this._lastMtimeMs) {
+          return this.config;
+        }
+        this._lastMtimeMs = stat.mtimeMs;
+      } catch (_) {
+        return this.config;
+      }
+    }
+
     if (fs.existsSync(CONFIG_PATH)) {
       try {
+        const stat = fs.statSync(CONFIG_PATH);
         const raw = fs.readFileSync(CONFIG_PATH, 'utf8');
         if (raw && raw.trim().length > 0) {
           const parsed = JSON.parse(raw);
           if (parsed && Array.isArray(parsed.clusters) && parsed.clusters.length > 0) {
             this.config = parsed;
+            this._lastMtimeMs = stat.mtimeMs;
+            this._lastCheckAt = now;
             return this.config;
           }
         }
@@ -65,6 +90,10 @@ class AccountProfilesManager {
       const tempPath = `${CONFIG_PATH}.tmp`;
       fs.writeFileSync(tempPath, JSON.stringify(this.config, null, 2), 'utf8');
       fs.renameSync(tempPath, CONFIG_PATH);
+      try {
+        this._lastMtimeMs = fs.statSync(CONFIG_PATH).mtimeMs;
+        this._lastCheckAt = Date.now();
+      } catch (_) {}
     } catch (e) {
       console.error('❌ Lỗi khi lưu file runtime/account_profiles.json:', e.message);
     }
@@ -480,49 +509,138 @@ class AccountProfilesManager {
       return null;
     }
 
-    // Lấy profile còn lại TRONG NỘI BỘ CỤM ĐÓ
+    // Lấy profile còn lại TRONG NỘI BỘ CỤM ĐÓ (ưu tiên acc chưa bị block/checkpoint)
     const remainingProfiles = (targetCluster.profiles || []).filter(p => p !== failedProfileName);
     if (remainingProfiles.length === 0) {
       console.error(`❌ Cụm ${clusterId} không còn profile dự phòng nội bộ nào!`);
       return null;
     }
 
-    const newActiveProfile = remainingProfiles[0];
-    targetCluster.active_profile = newActiveProfile;
-    console.log(`[🔄] Chuyển đổi acc nội bộ Cụm ${clusterId}: Profile "${failedProfileName}" ➡️ "${newActiveProfile}"`);
-
-    this.saveConfig();
-
-    await execute(
-      `UPDATE profile_accounts SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE profile_name = ?`,
-      [newActiveProfile]
+    const healthyProfiles = remainingProfiles.filter(
+      p => !this.isProfileBlocked(p) && !this.isProfileCheckpointed(p)
     );
-
-    // 1. Kiểm tra nếu newActiveProfile đã có sẵn appstate hợp lệ trong runtime/appstates
-    const appstatesDir = path.join(__dirname, '../../runtime/appstates');
-    const newProfileAppstatePath = path.join(appstatesDir, `appstate_${newActiveProfile}.json`);
-    if (fs.existsSync(newProfileAppstatePath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(newProfileAppstatePath, 'utf8'));
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          console.log(`[✅] Acc dự phòng "${newActiveProfile}" đã có sẵn appstate hợp lệ. Kích hoạt ngay cho Cụm ${clusterId}!`);
-          return newActiveProfile;
-        }
-      } catch (e) {}
+    if (healthyProfiles.length === 0) {
+      console.error(`❌ Cụm ${clusterId}: Tất cả profile dự phòng (${remainingProfiles.join(', ')}) hiện cũng đang bị Block hoặc Checkpoint!`);
+      return null;
     }
 
-    console.log(`[🔄] Đang trích xuất appstate mới từ Brave cho acc dự phòng nội bộ cụm: "${newActiveProfile}"...`);
-    try {
-      const res = spawnSync("node", [path.join(__dirname, "../../export-appstate.js"), newActiveProfile, "--no-restart"], { stdio: "inherit" });
-      if (res.status === 0 && (fs.existsSync(newProfileAppstatePath) || fs.existsSync(APPSTATE_PATH))) {
-        console.log(`[✅] Đã kích hoạt thành công acc dự phòng "${newActiveProfile}" cho Cụm ${clusterId}.`);
-        return newActiveProfile;
+    const appstatesDir = path.resolve(__dirname, '../../runtime/appstates');
+
+    for (const candidateProfile of healthyProfiles) {
+      const candidateAppstatePath = path.join(appstatesDir, `appstate_${candidateProfile}.json`);
+      let hasExistingAppstate = false;
+
+      if (fs.existsSync(candidateAppstatePath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(candidateAppstatePath, 'utf8'));
+          if (Array.isArray(parsed) && parsed.length > 0 && typeof parsed[0] === 'object') {
+            hasExistingAppstate = true;
+            deviceVault.harvestDeviceCookies(candidateProfile, parsed);
+            const probe = await fbHttpSessionEngine.probeAndRefreshAppState(candidateProfile, parsed);
+
+            if (probe.ok && Array.isArray(probe.appState) && probe.appState.length > 0) {
+              const tmpPath = `${candidateAppstatePath}.${process.pid}.tmp`;
+              fs.writeFileSync(tmpPath, JSON.stringify(probe.appState, null, 2), 'utf8');
+              fs.renameSync(tmpPath, candidateAppstatePath);
+
+              targetCluster.active_profile = candidateProfile;
+              console.log(`[🔄] Chuyển đổi acc nội bộ Cụm ${clusterId}: Profile "${failedProfileName}" ➡️ "${candidateProfile}"`);
+              this.saveConfig();
+              await execute(
+                `UPDATE profile_accounts SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE profile_name = ?`,
+                [candidateProfile]
+              );
+              console.log(`[✅] Acc dự phòng "${candidateProfile}" đã được xác thực & làm mới qua HTTP/TLS. Kích hoạt ngay cho Cụm ${clusterId}!`);
+              return candidateProfile;
+            }
+
+            if (probe.status === 'network_error') {
+              targetCluster.active_profile = candidateProfile;
+              console.log(`[🔄] Chuyển đổi acc nội bộ Cụm ${clusterId}: Profile "${failedProfileName}" ➡️ "${candidateProfile}"`);
+              this.saveConfig();
+              await execute(
+                `UPDATE profile_accounts SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE profile_name = ?`,
+                [candidateProfile]
+              );
+              console.warn(`[⚠️] Lỗi mạng khi probe acc dự phòng "${candidateProfile}", vẫn kích hoạt với appstate sẵn có.`);
+              return candidateProfile;
+            }
+
+            if (probe.status === 'checkpoint' || probe.status === 'captcha') {
+              console.warn(`[🛑] Acc dự phòng "${candidateProfile}" cũng bị dính ${probe.status}. Đánh dấu checkpoint & thử ứng viên tiếp theo...`);
+              try { fs.unlinkSync(candidateAppstatePath); } catch (_) {}
+              this.markProfileCheckpoint(candidateProfile, null, null);
+              await execute(
+                `UPDATE profile_accounts SET status = 'checkpoint', updated_at = CURRENT_TIMESTAMP WHERE profile_name = ?`,
+                [candidateProfile]
+              );
+              continue;
+            }
+
+            try { fs.unlinkSync(candidateAppstatePath); } catch (_) {}
+            hasExistingAppstate = false;
+          }
+        } catch (e) {}
       }
-    } catch (err) {
-      console.error(`❌ Lỗi khi lấy appstate cho acc dự phòng "${newActiveProfile}":`, err.message);
+
+      if (!hasExistingAppstate) {
+        console.log(`[🔄] Đang khôi phục appstate qua HTTP/TLS (--http-only) cho acc dự phòng nội bộ cụm: "${candidateProfile}"...`);
+        let gotLock = false;
+        try {
+          for (let wait = 0; wait < 120; wait++) {
+            try {
+              fs.mkdirSync(EXTRACTOR_LOCK_DIR);
+              gotLock = true;
+              break;
+            } catch (lockErr) {
+              if (lockErr.code === 'EEXIST') {
+                try {
+                  const st = fs.statSync(EXTRACTOR_LOCK_DIR);
+                  if (Date.now() - st.mtimeMs > 5 * 60 * 1000) {
+                    fs.rmdirSync(EXTRACTOR_LOCK_DIR);
+                    continue;
+                  }
+                } catch (_) {}
+                await new Promise(r => setTimeout(r, 3000));
+              } else {
+                break;
+              }
+            }
+          }
+
+          const exitCode = await new Promise((resolve) => {
+            const child = spawn(
+              'node',
+              [path.resolve(__dirname, '../../export-appstate.js'), candidateProfile, '--http-only', '--no-restart'],
+              { stdio: 'inherit' }
+            );
+            child.on('error', () => resolve(1));
+            child.on('exit', (code) => resolve(code ?? 1));
+          });
+
+          if (exitCode === 0 && fs.existsSync(candidateAppstatePath)) {
+            targetCluster.active_profile = candidateProfile;
+            console.log(`[🔄] Chuyển đổi acc nội bộ Cụm ${clusterId}: Profile "${failedProfileName}" ➡️ "${candidateProfile}"`);
+            this.saveConfig();
+            await execute(
+              `UPDATE profile_accounts SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE profile_name = ?`,
+              [candidateProfile]
+            );
+            console.log(`[✅] Đã kích hoạt thành công acc dự phòng "${candidateProfile}" cho Cụm ${clusterId}.`);
+            return candidateProfile;
+          }
+          console.warn(`[⚠️] Không trích xuất được appstate hợp lệ cho acc dự phòng "${candidateProfile}" (exitCode=${exitCode}).`);
+        } catch (err) {
+          console.error(`❌ Lỗi khi lấy appstate cho acc dự phòng "${candidateProfile}":`, err.message);
+        } finally {
+          if (gotLock) {
+            try { fs.rmdirSync(EXTRACTOR_LOCK_DIR); } catch (_) {}
+          }
+        }
+      }
     }
 
-    return newActiveProfile;
+    return null;
   }
 }
 

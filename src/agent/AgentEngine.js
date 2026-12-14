@@ -27,6 +27,7 @@ class AgentEngine {
   async processMessage({ threadID, senderID, messageText, api, event = {}, botID, context = {}, tools = [] }) {
     const sThreadID = String(threadID);
     const sSenderID = String(senderID);
+    const sBotID = String(botID || 'bot_ai');
     const toolExecutions = [];
 
     // Tự động tải ngữ cảnh hoàn chỉnh (Persona Laya, Memory, User Profile, Thread info) nếu chưa truyền vào
@@ -36,7 +37,7 @@ class AgentEngine {
         const built = await contextBuilder.buildContext({
           threadID: sThreadID,
           senderID: sSenderID,
-          botID: String(botID || ''),
+          botID: sBotID,
           messageText,
           event
         });
@@ -48,13 +49,12 @@ class AgentEngine {
       }
     }
 
-    // 1. Chuẩn bị ngữ cảnh hội thoại
-    const defaultViPrompt = 'Bạn là Laya - trợ lý AI thông minh trên Messenger.\nQUY ĐỊNH BẮT BUỘC: 100% phản hồi bằng TIẾNG VIỆT trong mọi trường hợp, ngay cả khi người dùng chào "hi", "hello". Tuyệt đối CẤM trả lời bằng tiếng Anh. Luôn trả lời ngắn gọn, tự nhiên, thân thiện và hỗ trợ người dùng chu đáo.';
+    // 1. Chuẩn bị ngữ cảnh hội thoại (tránh nhân đôi chỉ thị tiếng Việt nếu LayaPersona đã có sẵn)
+    const defaultViPrompt = 'Bạn là Laya - cây hài mỏ hỗn nhẹ, bựa bựa vui tính kiểu bạn thân 16+ trên Messenger.\nQUY ĐỊNH BẮT BUỘC: 100% phản hồi bằng TIẾNG VIỆT trong mọi trường hợp, ngay cả khi người dùng chào "hi", "hello". Tuyệt đối CẤM trả lời bằng tiếng Anh. Nói chuyện ngắn gọn, mặn mòi, cà khịa duyên dáng, có thể đùa hai nghĩa 16+ nhẹ nhưng không thô tục phản cảm.';
     let systemPrompt = context?.systemPrompt || defaultViPrompt;
 
-    // Luôn đảm bảo chỉ thị tiếng Việt nằm ở cuối System Prompt để có trọng số ưu tiên tuyệt đối
-    const strictLanguageMandate = '\n\n[QUY TẮC PHẢN HỒI BẮT BUỘC - 100% TIẾNG VIỆT]:\n- BẮT BUỘC 100% PHẢI DÙNG TIẾNG VIỆT. TUYỆT ĐỐI CẤM TRẢ LỜI BẰNG TIẾNG ANH (Không bao giờ dùng các câu tiếng Anh như "Hey! How can I help you today?", "Hello! How can I assist you?", "What can I do for you?",...).\n- Kể cả khi người dùng chỉ nhắn một từ ngắn bằng tiếng Anh như "hi", "hello", "hey", bạn PHẢI chào lại bằng tiếng Việt thân thiện (ví dụ: "Chào bạn nha! Mình có thể giúp gì cho bạn nè?").\n- Chỉ sử dụng tiếng Anh duy nhất khi người dùng có yêu cầu rõ ràng về dịch thuật hoặc học tiếng Anh.';
-    if (!systemPrompt.includes('[QUY TẮC PHẢN HỒI BẮT BUỘC - 100% TIẾNG VIỆT]')) {
+    if (!systemPrompt.includes('NGUYÊN TẮC NGÔN NGỮ') && !systemPrompt.includes('[QUY TẮC PHẢN HỒI BẮT BUỘC - 100% TIẾNG VIỆT]')) {
+      const strictLanguageMandate = '\n\n[QUY TẮC PHẢN HỒI BẮT BUỘC - 100% TIẾNG VIỆT]:\n- BẮT BUỘC 100% PHẢI DÙNG TIẾNG VIỆT, kể cả khi người dùng chào "hi", "hello". Chỉ dùng tiếng Anh khi được yêu cầu dịch thuật/học tiếng Anh.';
       systemPrompt = `${systemPrompt}${strictLanguageMandate}`;
     }
 
@@ -71,7 +71,13 @@ class AgentEngine {
       }
     }
 
-    messages.push({ role: 'user', content: String(messageText || '') });
+    let userTurnContent = String(messageText || '');
+    if (event?.messageReply && event.messageReply.body && !systemPrompt.includes('[NGỮ CẢNH TIN NHẮN ĐANG ĐƯỢC TRẢ LỜI / REPLY]')) {
+      const repliedSnippet = String(event.messageReply.body).trim().slice(0, 300);
+      userTurnContent = `[Đang trả lời tin nhắn: "${repliedSnippet}"]\n${userTurnContent}`;
+    }
+
+    messages.push({ role: 'user', content: userTurnContent });
 
     // 2. Lấy danh sách định nghĩa tools
     const availableTools = tools.length > 0
@@ -102,7 +108,7 @@ class AgentEngine {
         if (textCalls.length > 0) {
           llmResult.toolCalls = textCalls;
         } else {
-          finalReply = llmResult.text || 'Mình nghe đây ạ!';
+          finalReply = llmResult.text || 'Alo tui nghe nè, có chuyện gì khai mau! 😏';
           break;
         }
       }
@@ -167,6 +173,35 @@ class AgentEngine {
           };
         }
 
+        // [AGT-05] Chỉ bỏ qua lượt gọi LLM thứ hai khi tool tự hoàn tất (play_music) đã thực sự gửi file nhạc thành công 100%
+        if (
+          llmResult.toolCalls.length === 1 &&
+          call.name === 'play_music' &&
+          toolOutput &&
+          toolOutput.success === true &&
+          toolOutput.sentAttachment === true &&
+          !toolOutput.mock
+        ) {
+          try {
+            const contextBuilder = require('./context/ContextBuilder');
+            await contextBuilder.recordConversation({ botID: sBotID, threadID: sThreadID, senderID: sSenderID, role: 'user', content: messageText });
+            await contextBuilder.recordConversation({
+              botID: sBotID,
+              threadID: sThreadID,
+              senderID: sSenderID,
+              role: 'assistant',
+              content: `🎵 Đã phát bài hát: ${toolOutput.title || ''}`.trim()
+            });
+          } catch (_) {}
+
+          return {
+            replyText: null,
+            toolResults: toolExecutions,
+            provider: lastProvider,
+            model: lastModel
+          };
+        }
+
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -176,16 +211,16 @@ class AgentEngine {
     }
 
     if (!finalReply) {
-      finalReply = 'Đã hoàn tất xử lý yêu cầu của bạn!';
+      finalReply = 'Xong xuôi hết rồi nha bồ! 💅';
     }
 
     const cleanReply = this.sanitizeOutputText(finalReply);
 
-    // Ghi nhận lịch sử hội thoại ngắn hạn (Conversation History)
+    // Ghi nhận lịch sử hội thoại ngắn hạn (Conversation History cô lập theo threadID)
     try {
       const contextBuilder = require('./context/ContextBuilder');
-      await contextBuilder.recordConversation({ botID: String(botID || ''), senderID: sSenderID, role: 'user', content: messageText });
-      await contextBuilder.recordConversation({ botID: String(botID || ''), senderID: sSenderID, role: 'assistant', content: cleanReply });
+      await contextBuilder.recordConversation({ botID: sBotID, threadID: sThreadID, senderID: sSenderID, role: 'user', content: messageText });
+      await contextBuilder.recordConversation({ botID: sBotID, threadID: sThreadID, senderID: sSenderID, role: 'assistant', content: cleanReply });
     } catch (_) {}
 
     return {
@@ -209,8 +244,11 @@ class AgentEngine {
       /https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\b/i
     ];
 
-    // 1. Chuyển đổi markdown links dạng [text](http...) thành [text] (vui lòng tự tra cứu)
-    let sanitized = text.replace(/\[([^\]]+)\]\(https?:\/\/[^\)]+\)/gi, '$1 (vui lòng tự tra cứu)');
+    // 1. Chuyển đổi markdown links dạng [text](http...) thành [text] (vui lòng tự tra cứu) trừ domain được phép
+    let sanitized = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\)]+)\)/gi, (full, label, url) => {
+      if (allowedHosts.some(pattern => pattern.test(url))) return full;
+      return `${label} (vui lòng tự tra cứu)`;
+    });
 
     // 2. Quét và loại bỏ tất cả các URL bên ngoài do LLM tự bịa đặt
     sanitized = sanitized.replace(/https?:\/\/[^\s\)\>\]]+/gi, (url) => {

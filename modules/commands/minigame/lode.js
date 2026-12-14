@@ -5,7 +5,7 @@ const {
   recordMinigameSuccess,
 } = require("../../utils/minigameLimiter");
 const { parseMoneyAmount } = require("../../utils/parseMoney");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 // ID CỦA BOSS (Nhà cái ôm lô)
 const BOSS_ID = "100037351338722";
@@ -59,15 +59,6 @@ module.exports = {
         messageID,
       );
     }
-
-    const db = config.database;
-    const dbConfig = {
-      host: db.host,
-      port: db.port,
-      user: db.user,
-      password: db.password,
-      database: db.name,
-    };
 
     let connection;
     try {

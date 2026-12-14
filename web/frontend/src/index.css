@@ -419,3 +419,39 @@
 .pb-safe {
   padding-bottom: max(16px, env(safe-area-inset-bottom, 16px));
 }
+
+/* Scrollbar Hide & Lightweight Transition Utilities */
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes uiFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes uiZoomIn95 {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes uiSlideFromBottom {
+  from { opacity: 0; transform: translate3d(0, 24px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+.animate-in.fade-in {
+  animation: uiFadeIn 0.22s ease-out both;
+}
+
+.animate-in.zoom-in-95 {
+  animation: uiZoomIn95 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-in.slide-in-from-bottom {
+  animation: uiSlideFromBottom 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
+}

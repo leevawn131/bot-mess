@@ -9,13 +9,17 @@ const COMFY_HOST = process.env.COMFYUI_HOST || '127.0.0.1:8188';
 const HTTP_BASE_URL = `http://${COMFY_HOST}`;
 const WS_BASE_URL = `ws://${COMFY_HOST}`;
 
-// Đường dẫn file Workflow.json ở thư mục gốc project
+// Đường dẫn file Workflow.json neo chuẩn theo gốc dự án (tránh dùng process.cwd())
+let _cachedWorkflowRaw = null;
+let _cachedWorkflowMtime = 0;
+
 function getWorkflowPath() {
-    const uppercasePath = path.resolve(process.cwd(), 'Workflow.json');
+    const rootDir = path.resolve(__dirname, '../..');
+    const uppercasePath = path.resolve(rootDir, 'Workflow.json');
     if (fs.existsSync(uppercasePath)) {
         return uppercasePath;
     }
-    return path.resolve(process.cwd(), 'workflow.json');
+    return path.resolve(rootDir, 'workflow.json');
 }
 
 /**
@@ -29,8 +33,12 @@ function prepareWorkflow(promptText) {
         throw new Error(`File workflow JSON không tồn tại tại: ${workflowPath}`);
     }
 
-    const rawData = fs.readFileSync(workflowPath, 'utf8');
-    const workflow = JSON.parse(rawData);
+    const stat = fs.statSync(workflowPath);
+    if (!_cachedWorkflowRaw || stat.mtimeMs !== _cachedWorkflowMtime) {
+        _cachedWorkflowRaw = fs.readFileSync(workflowPath, 'utf8');
+        _cachedWorkflowMtime = stat.mtimeMs;
+    }
+    const workflow = JSON.parse(_cachedWorkflowRaw);
 
     // Cập nhật prompt ở node "4" (CLIP Text Encode - Prompt)
     let promptUpdated = false;
@@ -123,47 +131,27 @@ async function sendToComfyUI(promptText, timeoutMs = 120000) {
         // Khởi tạo WebSocket kết nối ComfyUI
         ws = new WebSocket(`${WS_BASE_URL}/ws?clientId=${clientId}`);
 
-        ws.on('open', async () => {
-            try {
-                // Gửi request HTTP POST /prompt tới ComfyUI
-                const response = await axios.post(`${HTTP_BASE_URL}/prompt`, {
-                    prompt: workflow,
-                    client_id: clientId
-                });
+        const earlyMessages = [];
 
-                if (!response.data || !response.data.prompt_id) {
-                    cleanup();
-                    return reject(new Error('ComfyUI không trả về prompt_id hợp lệ'));
+        const handleWsMessage = async (message) => {
+            if (!message || !promptId) return;
+
+            // Lưu thông tin ảnh khi node SaveImage (executed) hoàn thành
+            if (message.type === 'executed' && message.data?.prompt_id === promptId) {
+                const images = message.data.output?.images;
+                if (Array.isArray(images) && images.length > 0) {
+                    outputImageInfo = images[0];
                 }
-
-                promptId = response.data.prompt_id;
-            } catch (err) {
-                cleanup();
-                const errMsg = err.response?.data?.error?.message || err.message || 'Lỗi gửi yêu cầu tới ComfyUI';
-                return reject(new Error(`Lỗi khởi tạo render ComfyUI: ${errMsg}`));
             }
-        });
 
-        ws.on('message', async (data) => {
-            try {
-                const message = JSON.parse(data.toString());
+            // Khi nhận được sự kiện executing với node = null -> Quá trình render promptId đã hoàn thành
+            if (message.type === 'executing' && message.data?.prompt_id === promptId && message.data?.node === null) {
+                cleanup();
 
-                // Lưu thông tin ảnh khi node SaveImage (executed) hoàn thành
-                if (message.type === 'executed' && message.data?.prompt_id === promptId) {
-                    const images = message.data.output?.images;
-                    if (Array.isArray(images) && images.length > 0) {
-                        outputImageInfo = images[0]; // Lấy ảnh đầu tiên trong output
-                    }
-                }
-
-                // Khi nhận được sự kiện executing với node = null -> Quá trình render promptId đã hoàn thành
-                if (message.type === 'executing' && message.data?.prompt_id === promptId && message.data?.node === null) {
-                    cleanup();
-
+                try {
                     if (!outputImageInfo) {
-                        // Thử lấy thông tin từ /history nếu không lấy được từ event executed
                         try {
-                            const historyRes = await axios.get(`${HTTP_BASE_URL}/history/${promptId}`);
+                            const historyRes = await axios.get(`${HTTP_BASE_URL}/history/${promptId}`, { timeout: 10000 });
                             const historyData = historyRes.data?.[promptId];
                             const outputs = historyData?.outputs;
                             if (outputs) {
@@ -183,24 +171,60 @@ async function sendToComfyUI(promptText, timeoutMs = 120000) {
                         return reject(new Error('Render thành công nhưng không tìm thấy thông tin tệp ảnh output'));
                     }
 
-                    // Tải ảnh trực tiếp từ API ComfyUI (/view)
                     const { filename, subfolder, type } = outputImageInfo;
                     const imageUrl = `${HTTP_BASE_URL}/view?filename=${encodeURIComponent(filename)}&subfolder=${encodeURIComponent(subfolder || '')}&type=${encodeURIComponent(type || 'output')}`;
 
-                    const imgResponse = await axios.get(imageUrl, { responseType: 'arraybuffer' });
-                    const buffer = Buffer.from(imgResponse.data);
-                    return resolve(buffer);
+                    const imgResponse = await axios.get(imageUrl, { responseType: 'arraybuffer', timeout: 15000 });
+                    return resolve(Buffer.from(imgResponse.data));
+                } catch (dlErr) {
+                    return reject(new Error(`Lỗi tải ảnh kết quả từ ComfyUI: ${dlErr.message}`));
+                }
+            }
+
+            // Lỗi thực thi workflow
+            if (message.type === 'execution_error' && message.data?.prompt_id === promptId) {
+                cleanup();
+                const exceptionMsg = message.data?.exception_message || 'Lỗi thực thi node ComfyUI';
+                return reject(new Error(`ComfyUI Execution Error: ${exceptionMsg}`));
+            }
+        };
+
+        ws.on('open', async () => {
+            try {
+                // Gửi request HTTP POST /prompt tới ComfyUI
+                const response = await axios.post(`${HTTP_BASE_URL}/prompt`, {
+                    prompt: workflow,
+                    client_id: clientId
+                }, { timeout: 15000 });
+
+                if (!response.data || !response.data.prompt_id) {
+                    cleanup();
+                    return reject(new Error('ComfyUI không trả về prompt_id hợp lệ'));
                 }
 
-                // Lỗi thực thi workflow
-                if (message.type === 'execution_error' && message.data?.prompt_id === promptId) {
-                    cleanup();
-                    const exceptionMsg = message.data?.exception_message || 'Lỗi thực thi node ComfyUI';
-                    return reject(new Error(`ComfyUI Execution Error: ${exceptionMsg}`));
+                promptId = response.data.prompt_id;
+                while (earlyMessages.length > 0) {
+                    await handleWsMessage(earlyMessages.shift());
                 }
-            } catch (parseErr) {
-                // Ignore JSON parse errors for non-JSON ws messages
+            } catch (err) {
+                cleanup();
+                const errMsg = err.response?.data?.error?.message || err.message || 'Lỗi gửi yêu cầu tới ComfyUI';
+                return reject(new Error(`Lỗi khởi tạo render ComfyUI: ${errMsg}`));
             }
+        });
+
+        ws.on('message', async (data) => {
+            let message;
+            try {
+                message = JSON.parse(data.toString());
+            } catch (_) {
+                return;
+            }
+            if (!promptId) {
+                earlyMessages.push(message);
+                return;
+            }
+            await handleWsMessage(message);
         });
 
         ws.on('error', (err) => {

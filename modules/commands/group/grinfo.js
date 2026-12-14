@@ -3,7 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const { checkCooldown } = require('../../utils/cooldown');
 const { getThreadInfoCached } = require('../../utils/threadInfo');
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 module.exports = {
     name: "grinfo",

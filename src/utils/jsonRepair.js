@@ -6,13 +6,13 @@ function parseAndRepairJSON(text) {
 
     let str = text.trim();
 
-    // 1. Remove markdown backticks if present
+    // 1. Remove outer markdown backtick fences safely (greedy so inner backticks don't truncate)
     if (str.includes('```')) {
-        const matches = str.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+        const matches = str.match(/```(?:json)?\s*([\s\S]*)\s*```/i);
         if (matches && matches[1]) {
             str = matches[1].trim();
         } else {
-            str = str.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+            str = str.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
         }
     }
 

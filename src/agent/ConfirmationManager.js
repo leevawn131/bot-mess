@@ -82,7 +82,7 @@ class ConfirmationManager {
     logger.info(`🔍 [Confirmation] Bắt được reply tới tin xác nhận ${repliedMsgID} từ user=${sUserID}`);
 
     // 2. Kiểm tra ý định xác nhận hay hủy bỏ
-    const isConfirm = /^(đúng|đồng ý|ok|xác nhận|chuyển đi|yes|y|chuyển)$/i.test(body);
+    const isConfirm = /^(đúng|đồng ý|ok|xác nhận|chuyển đi|yes|y|chuyển|kick|đuổi|thực hiện)$/i.test(body);
     const isCancel = /^(hủy|không|cancel|thôi|no|n|hủy bỏ)$/i.test(body);
 
     if (!isConfirm && !isCancel) {

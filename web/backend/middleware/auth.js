@@ -1,6 +1,72 @@
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const { BOT_ROOT } = require('../config/paths');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'darkwin_messenger_bot_jwt_secret_key_2026';
+// Đảm bảo đã nạp .env gốc nếu tiến trình chưa nạp trước đó (chỉ đọc, không sửa .env)
+if (!process.env.JWT_SECRET) {
+    try {
+        require('dotenv').config({ path: path.resolve(BOT_ROOT, '.env') });
+    } catch (_) {}
+}
+
+const KNOWN_INSECURE_SECRETS = new Set([
+    'darkwin_messenger_bot_jwt_secret_key_2026',
+    'darkwin_super_secret_cyberpunk_key_2026',
+    'replace_with_a_strong_random_secret_at_least_32_chars',
+    'changeme',
+    'secret'
+]);
+
+const PERSISTENT_SECRET_PATH = path.resolve(BOT_ROOT, 'runtime/.jwt_secret');
+
+/**
+ * [SEC-01] Khởi tạo khóa JWT an toàn và BỀN VỮNG qua các lần khởi động lại:
+ * 1. Ưu tiên JWT_SECRET hợp lệ trong biến môi trường (.env).
+ * 2. Nếu chưa cấu hình hoặc đang là chuỗi mẫu công khai, đọc khóa bền vững từ runtime/.jwt_secret.
+ * 3. Chỉ tạo mới DUY NHẤT 1 LẦN đầu tiên vào runtime/.jwt_secret (mode 0600, cờ 'wx') nếu tệp chưa tồn tại —
+ *    TUYỆT ĐỐI KHÔNG tự sinh khóa ngẫu nhiên mới mỗi lần khởi động làm đăng xuất người chơi!
+ */
+function loadOrInitPersistentJwtSecret() {
+    const envSecret = String(process.env.JWT_SECRET || '').trim();
+    if (envSecret.length >= 16 && !KNOWN_INSECURE_SECRETS.has(envSecret)) {
+        return envSecret;
+    }
+
+    const runtimeDir = path.dirname(PERSISTENT_SECRET_PATH);
+    if (!fs.existsSync(runtimeDir)) {
+        fs.mkdirSync(runtimeDir, { recursive: true });
+    }
+
+    if (fs.existsSync(PERSISTENT_SECRET_PATH)) {
+        const stored = fs.readFileSync(PERSISTENT_SECRET_PATH, 'utf8').trim();
+        if (stored.length >= 32 && !KNOWN_INSECURE_SECRETS.has(stored)) {
+            return stored;
+        }
+    }
+
+    const generated = crypto.randomBytes(32).toString('hex');
+    try {
+        fs.writeFileSync(PERSISTENT_SECRET_PATH, `${generated}\n`, {
+            encoding: 'utf8',
+            mode: 0o600,
+            flag: 'wx'
+        });
+        console.warn('⚠️ [SEC-01] Chưa cấu hình JWT_SECRET mạnh trong .env; đã khởi tạo khóa bền vững tại runtime/.jwt_secret (0600).');
+        return generated;
+    } catch (err) {
+        if (err && err.code === 'EEXIST') {
+            const winnerSecret = fs.readFileSync(PERSISTENT_SECRET_PATH, 'utf8').trim();
+            if (winnerSecret.length >= 32) {
+                return winnerSecret;
+            }
+        }
+        throw new Error(`Không thể khởi tạo khóa bảo mật JWT bền vững: ${err.message}`);
+    }
+}
+
+const JWT_SECRET = loadOrInitPersistentJwtSecret();
 
 /**
  * Extract Bearer token from Request headers or query
@@ -145,6 +211,8 @@ function signGameSessionToken(psid, thread_id) {
 
 module.exports = {
     JWT_SECRET,
+    PERSISTENT_SECRET_PATH,
+    loadOrInitPersistentJwtSecret,
     verifyTempToken,
     verifyGameSession,
     signTempToken,

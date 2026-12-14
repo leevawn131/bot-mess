@@ -715,12 +715,11 @@ router.get('/stream', verifyGameToken, async (req, res) => {
     try {
         connection = await getConnection();
         const [uRows] = await connection.execute(
-            `SELECT name, avatar_url FROM messenger_users WHERE thread_id = ? AND psid = ?`,
+            `SELECT name FROM messenger_users WHERE thread_id = ? AND psid = ?`,
             [threadKey, userPsid]
         );
         if (uRows.length > 0 && uRows[0].name) {
             userName = uRows[0].name;
-            userAvatar = uRows[0].avatar_url || null;
         }
     } catch (e) {
         // Fallback
@@ -775,14 +774,17 @@ router.get('/stream', verifyGameToken, async (req, res) => {
         clearInterval(pingInterval);
         if (fishingRooms.has(threadKey)) {
             const currentRoom = fishingRooms.get(threadKey);
-            currentRoom.delete(userPsid);
-            if (currentRoom.size === 0) {
-                fishingRooms.delete(threadKey);
-            } else {
-                broadcastToRoom(threadKey, {
-                    type: 'PLAYER_LEAVE',
-                    psid: userPsid
-                });
+            // Chỉ xóa khi kết nối đóng chính là tab mới nhất của người chơi này
+            if (currentRoom.get(userPsid)?.sseRes === res) {
+                currentRoom.delete(userPsid);
+                if (currentRoom.size === 0) {
+                    fishingRooms.delete(threadKey);
+                } else {
+                    broadcastToRoom(threadKey, {
+                        type: 'PLAYER_LEAVE',
+                        psid: userPsid
+                    });
+                }
             }
         }
     });
@@ -809,20 +811,21 @@ router.post('/brag', verifyGameToken, async (req, res) => {
             [String(thread_id), String(psid)]
         );
 
+        const safeFishName = String(fishName).trim().slice(0, 60);
         const userName = (userRows.length > 0 && userRows[0].name) ? userRows[0].name : 'Cần thủ';
         const formattedPrice = Number(price || 0).toLocaleString('vi-VN');
 
         const bubbleText = isKing
-            ? `👑 Kỷ lục! Bắt được ${fishName} (${formattedPrice} Xu)!`
-            : `✨ Vừa giật được ${fishName} (${formattedPrice} Xu)!`;
+            ? `👑 Kỷ lục! Bắt được ${safeFishName} (${formattedPrice} Xu)!`
+            : `✨ Vừa giật được ${safeFishName} (${formattedPrice} Xu)!`;
 
         broadcastToRoom(thread_id, {
             type: 'SPEECH_BUBBLE',
             bubbleType: 'flex',
             psid: String(psid),
             userName,
-            fishName,
-            rarity: rarity || 'Thường',
+            fishName: safeFishName,
+            rarity: String(rarity || 'Thường').slice(0, 30),
             price: Number(price || 0),
             isKing: Boolean(isKing),
             sizeCm: sizeCm || null,
@@ -869,14 +872,15 @@ router.post('/taunt', verifyGameToken, async (req, res) => {
         );
 
         const userName = (userRows.length > 0 && userRows[0].name) ? userRows[0].name : 'Cần thủ';
-        const bubbleText = text || emoji;
+        const safeEmoji = String(emoji || '💬').trim().slice(0, 12);
+        const bubbleText = String(text || safeEmoji).trim().slice(0, 80);
 
         broadcastToRoom(thread_id, {
             type: 'SPEECH_BUBBLE',
             bubbleType: 'taunt',
             psid: String(psid),
             userName,
-            emoji: emoji || '💬',
+            emoji: safeEmoji,
             text: bubbleText,
             timestamp: Date.now()
         });

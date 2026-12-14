@@ -5,7 +5,7 @@ const {
     formatTimestamp,
     getLeaveHistoryByPeriod
 } = require("../../utils/leaveHistory");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 function normalizePeriod(raw = "") {
     const value = String(raw || "").trim().toLowerCase();

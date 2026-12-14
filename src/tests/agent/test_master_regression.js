@@ -196,8 +196,11 @@ async function runMasterRegression() {
     prefix
   });
 
-  // Chờ queue xử lý xong
-  await new Promise(r => setTimeout(r, 600));
+  // Chờ queue xử lý xong (polling tối đa 6 giây phòng trường hợp Cloud API fallback / YouTube search latency)
+  for (let i = 0; i < 24; i++) {
+    if (sentMessages.length > 0) break;
+    await new Promise(r => setTimeout(r, 250));
+  }
 
   assert.ok(sentMessages.length > 0, 'Bot phải phản hồi tin nhắn');
   const lastMusicMsg = sentMessages[sentMessages.length - 1].body;

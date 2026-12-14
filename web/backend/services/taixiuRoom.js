@@ -9,26 +9,27 @@ const MAX_CHAT_BUFFER = 40;
 
 // Bộ nhớ RAM quản lý các phòng cược Tài Xỉu theo từng Thread ID
 const rooms = {};
+let soiCauStoreCache = null;
+let soiCauWriteChain = Promise.resolve();
+
+function loadSoiCauStore() {
+    if (soiCauStoreCache) return soiCauStoreCache;
+    try {
+        if (fs.existsSync(SOICAU_HISTORY_FILE)) {
+            soiCauStoreCache = JSON.parse(fs.readFileSync(SOICAU_HISTORY_FILE, 'utf8') || '{}');
+            return soiCauStoreCache;
+        }
+    } catch (_) {}
+    soiCauStoreCache = {};
+    return soiCauStoreCache;
+}
 
 /**
- * Lưu lịch sử soi cầu vào file JSON
+ * Lưu lịch sử soi cầu vào RAM và ghi bất đồng bộ xuống file JSON (không block event loop)
  */
 function recordSoiCau(threadID, entry) {
     try {
-        const dirPath = path.dirname(SOICAU_HISTORY_FILE);
-        if (!fs.existsSync(dirPath)) {
-            fs.mkdirSync(dirPath, { recursive: true });
-        }
-
-        let store = {};
-        if (fs.existsSync(SOICAU_HISTORY_FILE)) {
-            try {
-                store = JSON.parse(fs.readFileSync(SOICAU_HISTORY_FILE, 'utf8') || '{}');
-            } catch (_) {
-                store = {};
-            }
-        }
-
+        const store = loadSoiCauStore();
         const key = String(threadID);
         if (!Array.isArray(store[key])) {
             store[key] = [];
@@ -39,24 +40,37 @@ function recordSoiCau(threadID, entry) {
             store[key] = store[key].slice(-MAX_SOICAU_PER_THREAD);
         }
 
-        fs.writeFileSync(SOICAU_HISTORY_FILE, JSON.stringify(store, null, 2), 'utf8');
+        const serialized = JSON.stringify(store, null, 2);
+        soiCauWriteChain = soiCauWriteChain.then(async () => {
+            await fs.promises.mkdir(path.dirname(SOICAU_HISTORY_FILE), { recursive: true });
+            await fs.promises.writeFile(SOICAU_HISTORY_FILE, serialized, 'utf8');
+        }).catch((err) => {
+            console.error('[TaiXiu Room] Không thể ghi file soi cầu:', err.message);
+        });
     } catch (err) {
         console.error('[TaiXiu Room] Không thể ghi file soi cầu:', err.message);
     }
 }
 
 /**
- * Lấy lịch sử soi cầu
+ * Lấy lịch sử soi cầu từ RAM cache
  */
 function getSoiCauHistory(threadID, limit = 20) {
     try {
-        if (!fs.existsSync(SOICAU_HISTORY_FILE)) return [];
-        const raw = fs.readFileSync(SOICAU_HISTORY_FILE, 'utf8');
-        const store = JSON.parse(raw || '{}');
+        const store = loadSoiCauStore();
         const history = Array.isArray(store[String(threadID)]) ? store[String(threadID)] : [];
         return history.slice(-limit);
     } catch (_) {
         return [];
+    }
+}
+
+function ensureRoomTimer(room) {
+    if (!room.timer) {
+        room.timer = setInterval(() => {
+            handleRoomTick(room);
+        }, 1000);
+        if (typeof room.timer.unref === 'function') room.timer.unref();
     }
 }
 
@@ -81,6 +95,7 @@ function getOrCreateRoom(threadID) {
         total: 6,
         result: 'xiu',
         isBao: false,
+        isResolving: false,
         lastRoundResult: null,
         chatBuffer: [
             {
@@ -94,11 +109,7 @@ function getOrCreateRoom(threadID) {
         timer: null
     };
 
-    // Khởi động vòng lặp đếm ngược 1 giây
-    room.timer = setInterval(() => {
-        handleRoomTick(room);
-    }, 1000);
-
+    ensureRoomTimer(room);
     rooms[cleanThreadId] = room;
     return room;
 }
@@ -152,6 +163,7 @@ async function handleRoomTick(room) {
 
     // 2. Pha Lắc Đĩa (ROLLING)
     if (room.phase === 'ROLLING') {
+        if (room.isResolving) return;
         broadcast(room, 'tick', {
             phase: room.phase,
             timeLeft: room.timeLeft,
@@ -159,8 +171,13 @@ async function handleRoomTick(room) {
         });
 
         if (room.timeLeft <= 0) {
-            // Xúc xắc & Quyết toán
-            await resolveRound(room);
+            // Xúc xắc & Quyết toán (có cờ chống gọi đúp khi DB bận > 1s)
+            room.isResolving = true;
+            try {
+                await resolveRound(room);
+            } finally {
+                room.isResolving = false;
+            }
         }
         return;
     }
@@ -182,6 +199,13 @@ async function handleRoomTick(room) {
             room.bets = [];
             room.totalTai = 0;
             room.totalXiu = 0;
+
+            // Tạm dừng bộ đếm nếu không còn người xem và không có cược để tiết kiệm CPU/IO
+            if (room.clients.size === 0) {
+                clearInterval(room.timer);
+                room.timer = null;
+                return;
+            }
 
             broadcast(room, 'new_round', {
                 sessionID: room.sessionID,
@@ -308,6 +332,7 @@ async function resolveRound(room) {
  */
 function registerSSEClient(threadID, req, res, user) {
     const room = getOrCreateRoom(threadID);
+    ensureRoomTimer(room);
 
     res.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -349,6 +374,7 @@ function registerSSEClient(threadID, req, res, user) {
  */
 async function placeBet(threadID, { psid, name, hasVip, choice, amount }) {
     const room = getOrCreateRoom(threadID);
+    ensureRoomTimer(room);
 
     if (room.phase !== 'WAITING_BETS') {
         const err = new Error('Phiên cược đã khóa! Vui lòng đợi ván tiếp theo.');
@@ -462,11 +488,25 @@ function getChatHistory(threadID) {
     return room.chatBuffer || [];
 }
 
+function shutdownAllRooms() {
+    for (const room of Object.values(rooms)) {
+        if (room.timer) {
+            clearInterval(room.timer);
+            room.timer = null;
+        }
+        for (const clientRes of room.clients) {
+            try { clientRes.end(); } catch (_) {}
+        }
+        room.clients.clear();
+    }
+}
+
 module.exports = {
     getOrCreateRoom,
     registerSSEClient,
     placeBet,
     addChatMessage,
     getChatHistory,
-    getSoiCauHistory
+    getSoiCauHistory,
+    shutdownAllRooms
 };

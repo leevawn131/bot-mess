@@ -46,6 +46,11 @@ export default function TaiXiuMultiplayer() {
 
     const userCredits = profile?.credits ?? 0;
     const currentPsid = profile?.psid;
+    const currentPsidRef = useRef(currentPsid);
+
+    useEffect(() => {
+        currentPsidRef.current = currentPsid;
+    }, [currentPsid]);
 
     // Tính tỷ lệ phần trăm cược giữa Tài và Xỉu
     const totalPool = totalTai + totalXiu;
@@ -138,8 +143,9 @@ export default function TaiXiuMultiplayer() {
                 ]);
 
                 // Kiểm tra xem bản thân có thắng không để cập nhật số dư
-                if (currentPsid) {
-                    const myWin = data.winners?.find(w => String(w.psid) === String(currentPsid));
+                const myPsid = currentPsidRef.current;
+                if (myPsid) {
+                    const myWin = data.winners?.find(w => String(w.psid) === String(myPsid));
                     if (myWin && myWin.newBalance !== undefined) {
                         updateBalance(myWin.newBalance);
                     }
@@ -173,7 +179,7 @@ export default function TaiXiuMultiplayer() {
         return () => {
             eventSource.close();
         };
-    }, [gameToken, currentPsid, updateBalance]);
+    }, [gameToken, updateBalance]);
 
     // Các mức chip nhanh
     const CHIP_PRESETS = [

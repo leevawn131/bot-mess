@@ -75,11 +75,14 @@ class AIGateway {
     if (mentions && botID) {
       for (const [uid, name] of Object.entries(mentions)) {
         if (String(uid) === String(botID) && name) {
-          text = text.replace(new RegExp(`@?${escapeRegex(name)}`, 'gi'), '');
+          const cleanName = String(name).trim().replace(/^@+/, '');
+          if (!cleanName) continue;
+          text = text.replace(new RegExp(`@${escapeRegex(cleanName)}(?=\\s|$|[,.!?:;])`, 'gi'), ' ');
+          text = text.replace(new RegExp(`(^|\\s)${escapeRegex(cleanName)}(?=\\s|$|[,.!?:;])`, 'gi'), ' ');
         }
       }
     }
-    return text.trim();
+    return text.replace(/\s+/g, ' ').trim();
   }
 
   /**
@@ -139,44 +142,57 @@ class AIGateway {
       }
 
       // 4. Bật chỉ báo soạn tin nhắn (Typing Indicator)
+      let stopTyping = null;
       if (api && typeof api.sendTypingIndicator === 'function') {
         try {
-          api.sendTypingIndicator(sThreadID);
+          stopTyping = api.sendTypingIndicator(sThreadID);
         } catch (_) {}
       }
 
       // 5. Đưa vào hàng đợi AgentQueue theo threadID để xử lý tuần tự
-      await this.queue.enqueue({
-        threadID: sThreadID,
-        senderID: sSenderID,
-        taskFn: async () => {
-          let result = null;
-          try {
-            result = await this.engine.processMessage({
-              threadID: sThreadID,
-              senderID: sSenderID,
-              messageText: cleanedText,
-              api,
-              event,
-              botID
-            });
-          } catch (engineErr) {
-            // Hoàn lại lượt tin nhắn nếu bot gặp lỗi xử lý nội bộ
-            await aiRateLimiter.rollback({ threadID: sThreadID, senderID: sSenderID });
-            throw engineErr;
-          }
+      let taskExecuted = false;
+      try {
+        await this.queue.enqueue({
+          threadID: sThreadID,
+          senderID: sSenderID,
+          taskFn: async () => {
+            taskExecuted = true;
+            let result = null;
+            try {
+              result = await this.engine.processMessage({
+                threadID: sThreadID,
+                senderID: sSenderID,
+                messageText: cleanedText,
+                api,
+                event,
+                botID
+              });
+            } catch (engineErr) {
+              // Hoàn lại lượt tin nhắn nếu bot gặp lỗi xử lý nội bộ
+              await aiRateLimiter.rollback({ threadID: sThreadID, senderID: sSenderID });
+              throw engineErr;
+            }
 
-          if (result && result.replyText && api && typeof api.sendMessage === 'function') {
-            await new Promise((resolve) => {
-              api.sendMessage(result.replyText, sThreadID, (err, info) => {
-                resolve(info);
-              }, event.messageID);
-            });
-          }
-          return result;
-        },
-        metadata: { messageID: event.messageID, text: cleanedText }
-      });
+            if (result && result.replyText && api && typeof api.sendMessage === 'function') {
+              await new Promise((resolve) => {
+                api.sendMessage(result.replyText, sThreadID, (err, info) => {
+                  resolve(info);
+                }, event.messageID);
+              });
+            }
+            return result;
+          },
+          metadata: { messageID: event.messageID, text: cleanedText }
+        });
+      } catch (queueErr) {
+        if (!taskExecuted) {
+          await aiRateLimiter.rollback({ threadID: sThreadID, senderID: sSenderID });
+        }
+        if (typeof stopTyping === 'function') {
+          try { stopTyping(); } catch (_) {}
+        }
+        throw queueErr;
+      }
 
       return true;
     } catch (err) {
@@ -184,7 +200,7 @@ class AIGateway {
       // Gửi thông báo lịch sự nếu có thể, tuyệt đối không làm crash worker
       try {
         if (api && typeof api.sendMessage === 'function') {
-          api.sendMessage('Xin lỗi bạn nha, hiện tại mình đang gặp chút gián đoạn khi xử lý.', event.threadID, undefined, event.messageID);
+          api.sendMessage('Úi giời não tui vừa lag nhẹ mất tín hiệu rồi, bồ nhắn lại phát nữa coi sao nha! 💀', event.threadID, undefined, event.messageID);
         }
       } catch (_) {}
       return false;

@@ -2,7 +2,7 @@ const { checkCooldown } = require("../../utils/cooldown");
 const { getAdminBotUIDs, toAdminIdList } = require("../../utils/checkPermission");
 const { ensureMentionsFromHistory } = require("../../utils/mentionResolver");
 const { getThreadInfoCached } = require("../../utils/threadInfo");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 module.exports = {
   name: "kick",

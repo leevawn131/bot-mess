@@ -1,7 +1,7 @@
 const { execute, getConnection } = require("../../utils/database");
 const { checkCooldown } = require("../../utils/cooldown");
 const { restoreEnergy } = require("../../utils/energySystem");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 const LEGACY_ENERGY_TYPES = new Set([
   "energy_restore",

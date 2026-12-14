@@ -21,6 +21,13 @@ class ProviderRouter {
   }
 
   /**
+   * [SEC-08] Chỉ cho phép sử dụng MockProvider trong môi trường kiểm thử tự động
+   */
+  isMockAllowed() {
+    return process.env.NODE_ENV === 'test' || process.env.ALLOW_MOCK_PROVIDER === 'true';
+  }
+
+  /**
    * Đánh dấu provider gặp lỗi để tránh lặp lại timeout
    * @param {string} name 
    * @param {string} reason 
@@ -64,11 +71,14 @@ class ProviderRouter {
    */
   isProviderAvailable(name) {
     const key = String(name || '').toLowerCase().trim();
-    if (key === 'mock') return true;
+    if (key === 'mock') return this.isMockAllowed();
     if (this.isCircuitOpen(key)) return false;
 
     if (key === 'groq') return Boolean(process.env.GROQ_APIKEY && process.env.GROQ_APIKEY.trim() && !process.env.GROQ_APIKEY.includes('your_groq_api_key'));
-    if (key === 'gemini') return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() && !process.env.GEMINI_API_KEY.includes('your_gemini_api_key'));
+    if (key === 'gemini') {
+      const gemKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+      return Boolean(gemKey.trim() && !gemKey.includes('your_gemini_api_key'));
+    }
     if (key === 'openai') return Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim() && !process.env.OPENAI_API_KEY.includes('your_openai_api_key'));
     if (key === 'ollama') return Boolean(process.env.AI_OLLAMA_HOST || process.env.OLLAMA_HOST);
     return false;
@@ -79,8 +89,10 @@ class ProviderRouter {
    * @returns {string[]}
    */
   getProviderChain() {
+    const allowMock = this.isMockAllowed();
     const primary = (process.env.AI_PRIMARY_PROVIDER || process.env.AI_PROVIDER || 'groq').toLowerCase().trim();
-    const fallbackConfig = (process.env.AI_FALLBACK_PROVIDERS || 'gemini,openai,ollama,mock')
+    const defaultFallbacks = allowMock ? 'gemini,openai,ollama,mock' : 'gemini,openai,ollama';
+    const fallbackConfig = (process.env.AI_FALLBACK_PROVIDERS || defaultFallbacks)
       .split(',')
       .map(s => s.toLowerCase().trim())
       .filter(Boolean);
@@ -89,14 +101,15 @@ class ProviderRouter {
     const chain = [];
 
     for (const name of candidates) {
+      if (name === 'mock' && !allowMock) continue;
       if (!chain.includes(name) && this.providers[name]) {
-        if (this.isProviderAvailable(name) || name === 'mock') {
+        if (this.isProviderAvailable(name)) {
           chain.push(name);
         }
       }
     }
 
-    if (!chain.includes('mock')) {
+    if (allowMock && !chain.includes('mock')) {
       chain.push('mock');
     }
 
@@ -121,17 +134,18 @@ class ProviderRouter {
       const provider = this.providers[providerName];
       if (!provider) continue;
 
+      let raceTimer = null;
       try {
         const timeoutMs = options.timeoutMs || 10000;
         const result = await Promise.race([
           provider.chat(prompt, { ...options, timeout: timeoutMs }),
-          new Promise((_, reject) =>
-            setTimeout(() => {
+          new Promise((_, reject) => {
+            raceTimer = setTimeout(() => {
               const err = new Error(`Provider ${providerName} timed out (${timeoutMs}ms)`);
               err.code = 'ETIMEDOUT';
               reject(err);
-            }, timeoutMs)
-          )
+            }, timeoutMs);
+          })
         ]);
 
         return {
@@ -143,17 +157,25 @@ class ProviderRouter {
         };
       } catch (err) {
         lastError = err;
-        // Trip circuit nếu lỗi mạng / timeout / 404 / 401
-        if (providerName !== 'mock') {
+        const status = err.status || err.response?.status;
+        // Chỉ ngắt mạch 60s đối với lỗi mạng/timeout/rate-limit/server/auth, không ngắt toàn bộ provider vì 1 request lỗi 400
+        if (providerName !== 'mock' && status !== 400) {
           this.tripCircuit(providerName, err.message, 60000);
         }
         logger.warn(`⚠️ [ProviderRouter] Provider "${providerName}" thất bại: ${err.message}. Đang thử provider tiếp theo trong chuỗi...`);
+      } finally {
+        if (raceTimer) clearTimeout(raceTimer);
       }
     }
 
-    // Fallback cuối cùng về Mock
-    logger.error('❌ [ProviderRouter] Toàn bộ providers khả dụng đều thất bại, fallback Mock khẩn cấp');
-    return await this.providers.mock.chat(prompt, options);
+    // [SEC-08] Tuyệt đối không trả dữ liệu giả từ MockProvider trên môi trường Production
+    if (this.isMockAllowed()) {
+      logger.warn('🧪 [ProviderRouter] Toàn bộ providers thực tế không khả dụng trong môi trường test, chuyển sang MockProvider.');
+      return await this.providers.mock.chat(prompt, options);
+    }
+
+    logger.error('❌ [ProviderRouter] Toàn bộ nhà cung cấp AI thực tế đều thất bại hoặc chưa cấu hình API key.');
+    throw lastError || new Error('Tất cả nhà cung cấp AI thực tế hiện không khả dụng.');
   }
 }
 

@@ -10,7 +10,7 @@ const { getThreadInfoCached } = require("../../utils/threadInfo");
 const REMINDERS_PATH = path.join(__dirname, "../../../cache/reminders.json");
 const REMIND_MEDIA_DIR = path.join(__dirname, "../../../cache/remind_media");
 
-const prefix = process.env.BOT_PREFIX || "/";
+const prefix = process.env.BOT_PREFIX || "!";
 
 // Ensure media directory exists
 if (!fs.existsSync(REMIND_MEDIA_DIR)) {

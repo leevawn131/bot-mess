@@ -12,7 +12,7 @@ const {
     sanitizeFileName,
     upsertAutorepRule,
 } = require("../../utils/autorepSettings");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 function getThreadAttachment(event) {
     const replyAttachments = Array.isArray(event?.messageReply?.attachments)

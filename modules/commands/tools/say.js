@@ -11,6 +11,77 @@ const {
 } = require("../../utils/energySystem");
 
 const MAX_INPUT_CHARS = 10000;
+const TTS_ATTEMPT_FORMATS = [
+  OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3,
+  OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3,
+  OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3,
+];
+
+function escapeXmlForSsml(input) {
+  return String(input || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+async function synthesizeToMp3(text, voice, audioPath) {
+  const safeText = escapeXmlForSsml(text);
+  let lastError = null;
+
+  for (let i = 0; i < TTS_ATTEMPT_FORMATS.length; i++) {
+    const outputFormat = TTS_ATTEMPT_FORMATS[i];
+    const tts = new MsEdgeTTS({
+      connectionTimeoutMs: 10000,
+      synthesisTimeoutMs: 30000,
+    });
+    let writeStream = null;
+
+    try {
+      await tts.setMetadata(voice, outputFormat);
+
+      const { audioStream } = tts.toStream(safeText);
+      writeStream = fs.createWriteStream(audioPath);
+      audioStream.pipe(writeStream);
+
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const done = (err) => {
+          if (settled) return;
+          settled = true;
+          if (err) {
+            if (writeStream && !writeStream.destroyed) writeStream.destroy();
+            return reject(err);
+          }
+          resolve();
+        };
+        writeStream.on("finish", () => done(null));
+        writeStream.on("error", done);
+        audioStream.on("error", done);
+      });
+
+      const stat = await fs.promises.stat(audioPath);
+      if (!stat || stat.size === 0) {
+        throw new Error("File âm thanh Edge TTS tạo ra bị rỗng (0 bytes).");
+      }
+
+      return;
+    } catch (err) {
+      lastError = err;
+      await fs.promises.unlink(audioPath).catch(() => {});
+      if (i < TTS_ATTEMPT_FORMATS.length - 1) {
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    } finally {
+      try {
+        if (typeof tts.close === "function") tts.close();
+      } catch (_) {}
+    }
+  }
+
+  throw lastError || new Error("Không thể tạo giọng nói từ Microsoft Edge TTS.");
+}
 
 const VOICE_MAP = {
   vietnamese: { voice: "vi-VN-HoaiMyNeural", name: "Tiếng Việt (Hoài My)" },
@@ -96,6 +167,24 @@ module.exports = {
         );
       }
 
+      const text = messageReply.body.trim();
+
+      if (!text || text.length === 0) {
+        return api.sendMessage(
+          "⚠️ Tin nhắn được reply trống!",
+          threadID,
+          messageID,
+        );
+      }
+
+      if (text.length > MAX_INPUT_CHARS) {
+        return api.sendMessage(
+          `⚠️ Tin nhắn quá dài (tối đa ${MAX_INPUT_CHARS.toLocaleString("vi-VN")} ký tự).`,
+          threadID,
+          messageID,
+        );
+      }
+
       const dbConfig = getDBConfigFromRuntime(config);
       if (!dbConfig) {
         return api.sendMessage(
@@ -127,49 +216,17 @@ module.exports = {
         if (connection) connection.release();
       }
 
-      const text = messageReply.body.trim();
-
-      if (!text || text.length === 0) {
-        return api.sendMessage(
-          "⚠️ Tin nhắn được reply trống!",
-          threadID,
-          messageID,
-        );
-      }
-
-      if (text.length > MAX_INPUT_CHARS) {
-        return api.sendMessage(
-          `⚠️ Tin nhắn quá dài (tối đa ${MAX_INPUT_CHARS.toLocaleString("vi-VN")} ký tự).`,
-          threadID,
-          messageID,
-        );
-      }
-
       // Phát hiện ngôn ngữ và chọn giọng phù hợp
       const voiceInfo = detectVoiceInfo(text);
 
       // Đảm bảo thư mục cache tồn tại
-      const cacheDir = path.join(__dirname, "../../cache");
-      if (!fs.existsSync(cacheDir)) {
-        fs.mkdirSync(cacheDir, { recursive: true });
-      }
+      const cacheDir = path.resolve(__dirname, "../../../cache");
+      await fs.promises.mkdir(cacheDir, { recursive: true });
 
       const audioPath = path.join(cacheDir, `say_${Date.now()}_${senderID}.mp3`);
 
       try {
-        const tts = new MsEdgeTTS();
-        await tts.setMetadata(voiceInfo.voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
-
-        const { audioStream } = tts.toStream(text);
-        const writeStream = fs.createWriteStream(audioPath);
-
-        audioStream.pipe(writeStream);
-
-        await new Promise((resolve, reject) => {
-          writeStream.on("finish", resolve);
-          writeStream.on("error", reject);
-          audioStream.on("error", reject);
-        });
+        await synthesizeToMp3(text, voiceInfo.voice, audioPath);
 
         await api.sendMessage(
           {
@@ -187,15 +244,13 @@ module.exports = {
           messageID,
         );
       } finally {
-        // Xóa file tạm sau 15 giây
+        // Xóa file tạm sau 15 giây (non-blocking)
         setTimeout(() => {
-          try {
-            if (fs.existsSync(audioPath)) {
-              fs.unlinkSync(audioPath);
+          fs.promises.unlink(audioPath).catch((e) => {
+            if (e && e.code !== "ENOENT") {
+              console.error("Lỗi xóa file tạm say:", e);
             }
-          } catch (e) {
-            console.error("Lỗi xóa file tạm say:", e);
-          }
+          });
         }, 15000);
       }
     } catch (e) {

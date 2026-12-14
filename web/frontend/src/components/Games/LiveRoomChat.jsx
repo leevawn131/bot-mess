@@ -9,7 +9,15 @@ import {
     Flame
 } from 'lucide-react';
 
-export default function LiveRoomChat({ messages = [], onSendMessage, currentPsid }) {
+const DEFAULT_QUICK_MSGS = [
+    '🔥 Bắt Tài đi!',
+    '🌊 Theo Xỉu!',
+    '💥 Tất tay nào',
+    '💎 Cầu đẹp quá',
+    '🤖 Bot uy tín'
+];
+
+export default function LiveRoomChat({ messages = [], onSendMessage, currentPsid, quickMessages }) {
     const [text, setText] = useState('');
     const [sending, setSending] = useState(false);
     const scrollRef = useRef(null);
@@ -36,13 +44,7 @@ export default function LiveRoomChat({ messages = [], onSendMessage, currentPsid
         }
     };
 
-    const QUICK_MSGS = [
-        '🔥 Bắt Tài đi!',
-        '🌊 Theo Xỉu!',
-        '💥 Tất tay nào',
-        '💎 Cầu đẹp quá',
-        '🤖 Bot uy tín'
-    ];
+    const QUICK_MSGS = Array.isArray(quickMessages) && quickMessages.length > 0 ? quickMessages : DEFAULT_QUICK_MSGS;
 
     return (
         <div className="glass-panel rounded-2xl border border-white/10 flex flex-col h-[280px] overflow-hidden shadow-2xl">

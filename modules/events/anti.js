@@ -1,8 +1,11 @@
 const fs = require('fs-extra');
 const axios = require('axios');
 const path = require('path');
-const config = require('../../config.json');
-const { getThreadInfoCached } = require('../utils/threadInfo');
+const config = require(path.resolve(__dirname, '../../config.json'));
+const { getThreadInfoCached } = require(path.resolve(__dirname, '../utils/threadInfo'));
+
+const ANTI_DATA_DIR = path.resolve(__dirname, '../data/anti');
+const ANTI_FILE_PATH = path.join(ANTI_DATA_DIR, 'antiFile.json');
 
 module.exports = {
   name: 'antiEvent',
@@ -10,8 +13,8 @@ module.exports = {
 
   run: async function(Obj) { return this.execute(Obj); },
     execute: async ({ api, event, Threads }) => {
-    const antiDir = path.join('./modules/data/anti');
-    const fileAnti = path.join(antiDir, 'antiFile.json');
+    const antiDir = ANTI_DATA_DIR;
+    const fileAnti = ANTI_FILE_PATH;
     if (!fs.existsSync(antiDir)) fs.mkdirSync(antiDir, { recursive: true });
     if (!fs.existsSync(fileAnti)) fs.writeFileSync(fileAnti, JSON.stringify({}));
 
@@ -133,10 +136,10 @@ async function delModeAnti(event, DataAnti, botID, api) {
       if (!DataAnti[event.threadID] || !DataAnti[event.threadID][a]) continue;
       delete DataAnti[event.threadID][a]; xyz.push(a);
     }
-    await fs.writeJson(path.join('./modules/data/anti','antiFile.json'), DataAnti, { spaces: 2 });
+    await fs.writeJson(ANTI_FILE_PATH, DataAnti, { spaces: 2 });
     
     try {
-      const { isAntitagallEnabled, setAntitagallEnabled } = require('../../utils/antitagallSettings');
+      const { isAntitagallEnabled, setAntitagallEnabled } = require(path.resolve(__dirname, '../utils/antitagallSettings'));
       if (isAntitagallEnabled(event.threadID)) {
         setAntitagallEnabled(event.threadID, false);
         xyz.push('antitagall');

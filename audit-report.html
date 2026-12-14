@@ -1,0 +1,1406 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Báo Cáo Kiểm Toán Toàn Diện — DarkWin Messenger Bot &amp; Web Game</title>
+  <style>
+    :root {
+      --bg-base: #0b0f19;
+      --bg-card: rgba(17, 24, 39, 0.86);
+      --bg-elevated: rgba(30, 41, 59, 0.72);
+      --border: rgba(148, 163, 184, 0.16);
+      --border-active: rgba(139, 92, 246, 0.55);
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --violet: #8b5cf6;
+      --cyan: #06b6d4;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #ef4444;
+      --blue: #3b82f6;
+      --radius: 14px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(circle at 12% 8%, rgba(139, 92, 246, 0.16), transparent 34%),
+        radial-gradient(circle at 88% 12%, rgba(6, 182, 212, 0.14), transparent 34%),
+        var(--bg-base);
+      color: var(--text-main);
+      line-height: 1.6;
+      padding-bottom: 120px;
+      min-height: 100vh;
+    }
+
+    code, pre {
+      font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
+    }
+
+    code {
+      background: rgba(15, 23, 42, 0.85);
+      color: #67e8f9;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 0.85em;
+      border: 1px solid rgba(6, 182, 212, 0.2);
+    }
+
+    pre {
+      background: #070b14;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      font-size: 0.82rem;
+      color: #cbd5e1;
+      margin-top: 8px;
+    }
+
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 28px 20px;
+    }
+
+    /* Header */
+    .hero {
+      background: linear-gradient(135deg, rgba(30, 27, 75, 0.72), rgba(15, 23, 42, 0.9));
+      border: 1px solid rgba(139, 92, 246, 0.32);
+      border-radius: 20px;
+      padding: 28px 30px;
+      margin-bottom: 24px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+    }
+
+    .badge-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      background: rgba(139, 92, 246, 0.18);
+      color: #c4b5fd;
+      border: 1px solid rgba(139, 92, 246, 0.38);
+      margin-bottom: 10px;
+    }
+
+    .hero h1 {
+      font-size: 1.75rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+      background: linear-gradient(90deg, #ffffff, #a5f3fc, #c4b5fd);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .hero p {
+      color: var(--text-muted);
+      max-width: 820px;
+      font-size: 0.95rem;
+    }
+
+    .verify-box {
+      background: rgba(16, 185, 129, 0.1);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 12px;
+      padding: 12px 16px;
+      font-size: 0.83rem;
+      color: #a7f3d0;
+      min-width: 280px;
+    }
+
+    .verify-box div {
+      margin-bottom: 4px;
+    }
+
+    .verify-box div:last-child {
+      margin-bottom: 0;
+    }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+
+    .kpi-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      backdrop-filter: blur(12px);
+    }
+
+    .kpi-label {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 6px;
+    }
+
+    .kpi-value {
+      font-size: 1.75rem;
+      font-weight: 800;
+      margin-bottom: 4px;
+    }
+
+    .kpi-sub {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .text-emerald { color: var(--emerald); }
+    .text-amber { color: var(--amber); }
+    .text-cyan { color: var(--cyan); }
+    .text-violet { color: #a78bfa; }
+    .text-rose { color: #f87171; }
+
+    /* Controls & Tabs */
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 18px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      padding: 12px 16px;
+      border-radius: var(--radius);
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .tab-btn {
+      background: transparent;
+      color: var(--text-muted);
+      border: 1px solid transparent;
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--text-main);
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    .tab-btn.active {
+      background: rgba(139, 92, 246, 0.22);
+      color: #ddd6fe;
+      border-color: var(--border-active);
+    }
+
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .search-input, .select-filter {
+      background: #070b14;
+      color: var(--text-main);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 12px;
+      font-size: 0.85rem;
+      outline: none;
+    }
+
+    .search-input:focus, .select-filter:focus {
+      border-color: var(--cyan);
+    }
+
+    .quick-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+
+    .btn-sm {
+      background: var(--bg-elevated);
+      color: var(--text-main);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .btn-sm:hover {
+      border-color: var(--cyan);
+      color: #67e8f9;
+    }
+
+    /* Section visibility */
+    .tab-panel {
+      display: none;
+    }
+
+    .tab-panel.active {
+      display: block;
+    }
+
+    /* Overview Cards */
+    .overview-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+
+    .panel-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+
+    .panel-card h3 {
+      font-size: 1.05rem;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .stat-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 0;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+      font-size: 0.88rem;
+    }
+
+    .stat-row:last-child {
+      border-bottom: none;
+    }
+
+    /* Proposal Cards */
+    .proposal-list {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .proposal-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+
+    .proposal-card.selected {
+      border-color: rgba(6, 182, 212, 0.55);
+      background: linear-gradient(90deg, rgba(6, 182, 212, 0.07), rgba(17, 24, 39, 0.9));
+    }
+
+    .proposal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 14px;
+      cursor: pointer;
+    }
+
+    .proposal-left {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      flex: 1;
+    }
+
+    .proposal-checkbox {
+      width: 20px;
+      height: 20px;
+      margin-top: 3px;
+      accent-color: var(--cyan);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .proposal-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .prop-id {
+      font-family: monospace;
+      font-weight: 700;
+      font-size: 0.82rem;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: rgba(139, 92, 246, 0.2);
+      color: #ddd6fe;
+      border: 1px solid rgba(139, 92, 246, 0.35);
+    }
+
+    .sev {
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .sev-CRITICAL { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }
+    .sev-HIGH { background: rgba(245, 158, 11, 0.2); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.45); }
+    .sev-MEDIUM { background: rgba(59, 130, 246, 0.2); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.45); }
+    .sev-LOW { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); }
+
+    .cat-tag {
+      font-size: 0.74rem;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: rgba(6, 182, 212, 0.13);
+      color: #67e8f9;
+    }
+
+    .proposal-title {
+      font-size: 1rem;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+
+    .proposal-body {
+      margin-top: 12px;
+      padding-left: 32px;
+      display: grid;
+      gap: 10px;
+      font-size: 0.9rem;
+    }
+
+    .detail-box {
+      background: rgba(15, 23, 42, 0.65);
+      border-left: 3px solid var(--violet);
+      padding: 10px 14px;
+      border-radius: 0 8px 8px 0;
+    }
+
+    .detail-box.recommend {
+      border-left-color: var(--emerald);
+      background: rgba(16, 185, 129, 0.07);
+    }
+
+    .detail-label {
+      font-size: 0.76rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      margin-bottom: 3px;
+    }
+
+    .detail-box.recommend .detail-label {
+      color: #6ee7b7;
+    }
+
+    /* Auto-fixed Table */
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.87rem;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: rgba(15, 23, 42, 0.9);
+      color: #cbd5e1;
+      font-weight: 700;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    tr:hover td {
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    /* Sticky Approval Bar */
+    .approval-bar {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: rgba(11, 15, 25, 0.95);
+      border-top: 1px solid rgba(6, 182, 212, 0.4);
+      backdrop-filter: blur(16px);
+      padding: 14px 20px;
+      z-index: 50;
+      box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.5);
+    }
+
+    .approval-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .approval-summary {
+      font-size: 0.9rem;
+      color: #e2e8f0;
+    }
+
+    .approval-actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--violet), var(--cyan));
+      color: #ffffff;
+      border: none;
+      padding: 10px 18px;
+      border-radius: 10px;
+      font-weight: 700;
+      font-size: 0.88rem;
+      cursor: pointer;
+      box-shadow: 0 4px 18px rgba(6, 182, 212, 0.3);
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+
+    .btn-primary:hover {
+      transform: translateY(-1px);
+      opacity: 0.95;
+    }
+
+    .btn-secondary {
+      background: rgba(30, 41, 59, 0.9);
+      color: #e2e8f0;
+      border: 1px solid var(--border);
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      z-index: 100;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal {
+      background: #0f172a;
+      border: 1px solid var(--border-active);
+      border-radius: 16px;
+      max-width: 760px;
+      width: 100%;
+      padding: 24px;
+      box-shadow: 0 25px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    .modal h3 {
+      margin-bottom: 8px;
+      font-size: 1.15rem;
+    }
+
+    .modal textarea {
+      width: 100%;
+      height: 210px;
+      background: #070b14;
+      color: #a5f3fc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font-family: monospace;
+      font-size: 0.84rem;
+      margin: 12px 0;
+      resize: vertical;
+    }
+
+    .toast {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      background: #065f46;
+      color: #ecfdf5;
+      border: 1px solid #34d399;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      display: none;
+      z-index: 200;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4);
+    }
+  </style>
+</head>
+<body>
+  <div id="toast" class="toast">✅ Đã sao chép lệnh phê duyệt vào Clipboard!</div>
+
+  <div class="container">
+    <header class="hero">
+      <div class="hero-top">
+        <div>
+          <div class="badge-pill">🛡️ BÁO CÁO KIỂM TOÁN HỆ THỐNG TOÀN DIỆN (DEEP MULTI-FILE AUDIT)</div>
+          <h1>DarkWin Messenger Bot, AI Agent, Web Game &amp; Agent Skills</h1>
+          <p>
+            Rà soát 100% mã nguồn dự án (<code>index.js</code>, <code>src/</code>, <code>modules/</code>, <code>web/</code>, <code>includes/</code>, <code>scripts/</code>, <code>.agents/AGENTS.md</code> và <code>~/.gemini/config/skills/graphify</code>) tối ưu cho môi trường VPS <strong>1 vCPU / 2GB RAM</strong>. Các lỗi chắc chắn 100% đã được vá tự động và kiểm chứng build; các thay đổi về cấu trúc CSDL, cân bằng game, chính sách bảo mật và xóa dữ liệu lớn được trình bày bên dưới để bạn phê duyệt.
+          </p>
+        </div>
+        <div class="verify-box">
+          <div><strong>✔ CJS Syntax Check:</strong> 249 / 249 tệp <code>.js</code> PASS</div>
+          <div><strong>✔ Web Frontend Build:</strong> Vite build PASS (1.68s)</div>
+          <div><strong>✔ Quét <code>process.cwd()</code>:</strong> 0 vi phạm còn sót</div>
+          <div><strong>✔ Vùng bất khả xâm phạm:</strong> <code>includes/f</code>, <code>.env</code>, <code>config.json</code> nguyên vẹn 100%</div>
+        </div>
+      </div>
+    </header>
+
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Phạm vi kiểm toán</div>
+        <div class="kpi-value text-violet">310+ tệp</div>
+        <div class="kpi-sub">Toàn bộ Bot, AI, Web, DB Schema, Docs &amp; Skills</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Đã tự động sửa (Auto-Fixed)</div>
+        <div class="kpi-value text-emerald">64 hạng mục</div>
+        <div class="kpi-sub">Áp dụng an toàn trên 96 tệp mã nguồn &amp; cấu hình</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Đề xuất chờ bạn duyệt</div>
+        <div class="kpi-value text-amber">32 đề xuất</div>
+        <div class="kpi-sub">Chia làm 4 chuyên đề với checkbox chọn lọc</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Dung lượng rác có thể thu hồi</div>
+        <div class="kpi-value text-rose">~1.90 GB</div>
+        <div class="kpi-sub">+ Gỡ 11 gói npm thừa (~350 MB <code>node_modules</code>)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Tiết kiệm Token AI / Lượt</div>
+        <div class="kpi-value text-cyan">45% → 65%</div>
+        <div class="kpi-sub">Đã giảm ~45% ở Phase 1; đạt ~65% khi duyệt Phase 2</div>
+      </div>
+    </section>
+
+    <div class="toolbar">
+      <div class="tabs" id="tabs">
+        <button class="tab-btn active" data-tab="overview">📊 Tổng quan</button>
+        <button class="tab-btn" data-tab="autofixed">✅ Đã tự động sửa (64)</button>
+        <button class="tab-btn" data-tab="db">🗄️ 1. DB &amp; Kinh tế (9)</button>
+        <button class="tab-btn" data-tab="sec">🔐 2. Bảo mật &amp; Chính sách (8)</button>
+        <button class="tab-btn" data-tab="clean">🧹 3. Dọn rác &amp; Dead Code (9)</button>
+        <button class="tab-btn" data-tab="agent">🤖 4. AGENTS.md, Skills &amp; Token (6)</button>
+        <button class="tab-btn" data-tab="all-proposals">📋 Tất cả đề xuất (32)</button>
+      </div>
+      <div class="filters">
+        <input type="text" id="searchInput" class="search-input" placeholder="Tìm theo mã ID, tên tệp, từ khóa..." />
+        <select id="sevFilter" class="select-filter">
+          <option value="ALL">Mọi mức độ</option>
+          <option value="CRITICAL">CRITICAL (Nghiêm trọng)</option>
+          <option value="HIGH">HIGH (Cao)</option>
+          <option value="MEDIUM">MEDIUM (Trung bình)</option>
+          <option value="LOW">LOW (Thấp)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="quick-actions">
+      <button class="btn-sm" onclick="selectPreset('recommended')">⭐ Chọn gói Khuyến nghị chuẩn (26 mục)</button>
+      <button class="btn-sm" onclick="selectPreset('all')">☑️ Chọn tất cả (32 mục)</button>
+      <button class="btn-sm" onclick="selectPreset('cleanup')">🧹 Chỉ chọn Dọn rác ~1.9GB &amp; Dead Code (9 mục)</button>
+      <button class="btn-sm" onclick="selectPreset('critical')">🚨 Chỉ chọn CRITICAL &amp; HIGH (19 mục)</button>
+      <button class="btn-sm" onclick="selectPreset('none')">✕ Bỏ chọn tất cả</button>
+    </div>
+
+    <!-- TAB: OVERVIEW -->
+    <section id="tab-overview" class="tab-panel active">
+      <div class="overview-grid">
+        <div class="panel-card">
+          <h3>🎯 Phân loại theo 6 tiêu chí yêu cầu của bạn</h3>
+          <div class="stat-row">
+            <span><strong>1. Đang bị lỗi (Bugs / Crashes / RCE / Race Conditions)</strong></span>
+            <span class="text-rose">38 đã sửa · 6 chờ duyệt</span>
+          </div>
+          <div class="stat-row">
+            <span><strong>2. Thiếu nhất quán (Cross-group, Bot vs Web, Docs vs Code)</strong></span>
+            <span class="text-amber">9 đã sửa · 8 chờ duyệt</span>
+          </div>
+          <div class="stat-row">
+            <span><strong>3. Kém hiệu quả (Sync I/O, Event Loop Block, Memory Leak)</strong></span>
+            <span class="text-cyan">11 đã sửa · 3 chờ duyệt</span>
+          </div>
+          <div class="stat-row">
+            <span><strong>4. Chưa chính xác chuyên môn (SQLite Transaction, TLS, Auth, Rules)</strong></span>
+            <span class="text-violet">4 đã sửa · 4 chờ duyệt</span>
+          </div>
+          <div class="stat-row">
+            <span><strong>5. Lãng phí Token (AI Prompt, Tool Schemas, AGENTS.md, graphify)</strong></span>
+            <span class="text-emerald">6 đã sửa · 5 chờ duyệt</span>
+          </div>
+          <div class="stat-row">
+            <span><strong>6. Không còn cần thiết (1.9GB rác, 85+ file chết, 11 npm deps)</strong></span>
+            <span class="text-muted">2 đã sửa · 6 nhóm lớn chờ duyệt</span>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <h3>⚡ Điểm nhấn các lỗi nghiêm trọng ĐÃ ĐƯỢC VÁ TỰ ĐỘNG</h3>
+          <div class="stat-row">
+            <span>Chặn lỗ hổng <strong>Command Injection (RCE)</strong> trong <code>MusicService.js</code> &amp; <code>music.js</code> (chuyển <code>exec</code> sang <code>execFile</code>)</span>
+            <span class="text-emerald">ĐÃ VÁ</span>
+          </div>
+          <div class="stat-row">
+            <span>Sửa crash <code>SQLITE_RANGE</code> (4 tham số / 3 dấu <code>?</code>) &amp; lỗi kẹt hạn mức ngày trong <code>EconomyTransferService.js</code></span>
+            <span class="text-emerald">ĐÃ VÁ</span>
+          </div>
+          <div class="stat-row">
+            <span>Sửa <code>ReferenceError: myClusterId</code>, nhân đôi tiến trình Worker &amp; khóa nhầm profile trong <code>index.js</code></span>
+            <span class="text-emerald">ĐÃ VÁ</span>
+          </div>
+          <div class="stat-row">
+            <span>Sửa sập kết nối DB (<code>connection.end()</code> thay vì <code>release()</code>) ở <code>taixiu</code>, <code>baucua</code>, <code>sicbo</code>, <code>lode</code>, <code>dhbc</code></span>
+            <span class="text-emerald">ĐÃ VÁ</span>
+          </div>
+          <div class="stat-row">
+            <span>Sửa lỗi SSE Hồ Câu Cá (<code>no such column: avatar_url</code>), nhân đôi trả thưởng phòng Tài Xỉu/Bầu Cua &amp; ẩn banner bắt giam trên Web</span>
+            <span class="text-emerald">ĐÃ VÁ</span>
+          </div>
+          <div class="stat-row">
+            <span>Xóa triệt để toàn bộ <code>process.cwd()</code>, thay thế bằng <code>path.resolve(__dirname, ...)</code> chuẩn hóa</span>
+            <span class="text-emerald">ĐÃ VÁ</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <h3>🧭 Hướng dẫn duyệt nhanh</h3>
+        <p style="color: var(--text-muted); font-size: 0.92rem;">
+          Chuyển qua các tab <strong>1 → 4</strong> (hoặc tab <strong>Tất cả đề xuất</strong>) để xem chi tiết bằng chứng mã nguồn, tác động và phương án đề xuất của từng mục. Tích chọn các mục bạn đồng ý thực thi (mặc định đã chọn sẵn <strong>26 mục khuyến nghị an toàn cao</strong>), sau đó bấm nút <strong>"📋 Tạo &amp; Sao chép lệnh phê duyệt"</strong> ở thanh dưới cùng và dán thẳng vào khung chat!
+        </p>
+      </div>
+    </section>
+
+    <!-- TAB: AUTO-FIXED -->
+    <section id="tab-autofixed" class="tab-panel">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 140px;">Phân hệ</th>
+              <th style="width: 270px;">Tệp đã sửa</th>
+              <th>Vấn đề gốc được phát hiện</th>
+              <th>Giải pháp đã áp dụng</th>
+            </tr>
+          </thead>
+          <tbody id="autofixedBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TABS FOR PROPOSALS -->
+    <section id="tab-db" class="tab-panel"><div class="proposal-list" id="list-db"></div></section>
+    <section id="tab-sec" class="tab-panel"><div class="proposal-list" id="list-sec"></div></section>
+    <section id="tab-clean" class="tab-panel"><div class="proposal-list" id="list-clean"></div></section>
+    <section id="tab-agent" class="tab-panel"><div class="proposal-list" id="list-agent"></div></section>
+    <section id="tab-all-proposals" class="tab-panel"><div class="proposal-list" id="list-all"></div></section>
+  </div>
+
+  <!-- Sticky Footer Bar -->
+  <div class="approval-bar">
+    <div class="approval-inner">
+      <div class="approval-summary" id="selectionSummary">
+        Đang chọn <strong>0 / 32</strong> đề xuất
+      </div>
+      <div class="approval-actions">
+        <button class="btn-secondary" onclick="openApprovalModal()">👁️ Xem nội dung lệnh duyệt</button>
+        <button class="btn-primary" onclick="copyApprovalPrompt()">📋 Tạo &amp; Sao chép lệnh phê duyệt</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal -->
+  <div class="modal-backdrop" id="approvalModal">
+    <div class="modal">
+      <h3>📋 Nội dung lệnh phê duyệt gửi cho Agent</h3>
+      <p style="color: var(--text-muted); font-size: 0.86rem;">
+        Sao chép đoạn văn bản dưới đây và dán trực tiếp vào cuộc trò chuyện để tôi tiến hành thực thi chính xác các hạng mục bạn đã chọn:
+      </p>
+      <textarea id="approvalPromptText" readonly></textarea>
+      <div style="display: flex; justify-content: flex-end; gap: 10px;">
+        <button class="btn-secondary" onclick="closeApprovalModal()">Đóng</button>
+        <button class="btn-primary" onclick="copyApprovalPrompt()">Sao chép ngay</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const AUTO_FIXED = [
+      {
+        area: "Core & Cluster",
+        files: "index.js",
+        bug: "ReferenceError biến myClusterId chưa khai báo & gọi restart worker 2 lần trong handleAccountBlocked; ghi nhầm trạng thái bị khóa sang profile toàn cục active_profile.json; biến profileName chưa định nghĩa trong saveBotIdentity.",
+        fix: "Đổi sang currentClusterId, định danh chính xác targetBlockedProfile của worker hiện tại, bổ sung cred.profileName || 'Default'."
+      },
+      {
+        area: "Core & Cluster",
+        files: "index.js",
+        bug: "checkAndRotateClusters() quét mỗi 30s vô tình spawn đè các cluster đang trong thời gian chờ khởi động lệch pha (staggered startup); Master giết Worker ngay khi đang chạy trình trích xuất cookie tự động.",
+        fix: "Thêm tập hợp pendingSpawns và khóa fcaFailureInFlight, nối chuỗi runAutoExtractor().finally(() => requestWorkerRestart())."
+      },
+      {
+        area: "Core & Cluster",
+        files: "index.js",
+        bug: "Rò rỉ ghi đè console.error toàn cục trong _quietGetThreadHistory khi nhiều nhóm gọi đồng thời; timeout lấy lịch sử tháng có thể xóa nhầm bộ đếm brokenCount = 0; khóa retry bảng xếp hạng thiếu ngày/tháng; rò rỉ bộ nhớ handleReply/handleReaction do thiếu dấu thời gian _seenAt.",
+        fix: "Dùng bộ đếm tham chiếu (ref-counter) cho console.error, kiểm tra !isFakeMonthOfflineId, khóa retry theo ${threadID}:${periodKey}, đóng dấu item._seenAt và hợp nhất SIGINT/SIGTERM flushStatsToDisk trước khi thoát."
+      },
+      {
+        area: "Cookie & Auth",
+        files: "export-appstate.js, src/managers/accountProfilesManager.js",
+        bug: "Tắt kiểm tra chứng chỉ TLS (rejectUnauthorized: false) khi nối Gmail IMAP, in lộ mã 2FA/OTP ra console, gọi spawnSync chặn cứng Event Loop và đọc đồng bộ config trên mọi gói tin MQTT.",
+        fix: "Bật TLS chuẩn cho imap.gmail.com, che mã OTP trong log, chuyển sang spawn bất đồng bộ có khóa extractor.lock, thêm bộ đệm mtimeMs 2 giây cho cấu hình profile và bỏ qua các profile dự phòng đã bị checkpoint."
+      },
+      {
+        area: "AI Security & Economy",
+        files: "src/services/MusicService.js, modules/commands/tools/music.js",
+        bug: "Lỗ hổng RCE (Command Injection) do nối chuỗi trực tiếp từ khóa người dùng vào lệnh shell exec() gọi yt-dlp/ffmpeg; trừ 25 thể lực ngay cả khi không tìm thấy nhạc hoặc tệp vượt quá 25MB; mất phiên chọn bài khi nhập sai số thứ tự.",
+        fix: "Chuyển hoàn toàn sang execFile() truyền mảng đối số an toàn, kiểm tra thể lực trước nhưng chỉ trừ sau khi tải hợp lệ, giới hạn kích thước searchCache và giữ nguyên phiên handleReply khi nhập sai."
+      },
+      {
+        area: "AI Security & Economy",
+        files: "src/services/EconomyTransferService.js, src/agent/tools/ToolRegistry.js, src/agent/policy/PolicyEngine.js",
+        bug: "Crash SQLITE_RANGE (truyền 4 tham số cho 3 dấu ?) khi người nhận chưa có ví; hạn mức chuyển tiền ngày không bao giờ tự reset sang ngày mới; truy vấn sai cột user_id thay vì renter_id trên bảng rented_groups; parseAmount hiểu sai '50.000' thành 50 đồng; đăng ký thiếu executor xác nhận chuyển tiền khi khởi động.",
+        fix: "Sửa câu lệnh INSERT đúng lược đồ, tự động reset hạn mức ngày theo múi giờ UTC+7 bên trong giao dịch, sửa cột renter_id, xử lý chuẩn dấu chấm/phẩy tiền Việt ('50.000' -> 50000, '1,5tr' -> 1500000) và đăng ký executor ngay tại registerDefaultTools()."
+      },
+      {
+        area: "AI Token & Stability",
+        files: "src/agent/{AgentEngine,AIGateway,ContextBuilder,LayaPersona,MessagePacer,AIRateLimiter,IdempotencyRepository}.js",
+        bug: "Lặp lại chỉ thị tiếng Việt ở nhiều lớp prompt, gửi trùng tin nhắn được reply không giới hạn độ dài, gửi cả schema tool nhóm vào Inbox 1-1, treo Promise khi MessagePacer hủy hàng đợi, mất lượt rate-limit khi lỗi và kẹt khóa idempotency.",
+        fix: "Khử trùng lặp prompt & cắt gọn ngữ cảnh lịch sử (~45% token tiết kiệm), ẩn 4 tool nhóm khi chat 1-1, luôn giải phóng Promise & tắt typing khi lỗi, hoàn trả lượt AIRateLimiter và dùng CAS nguyên tử cho IdempotencyRepository."
+      },
+      {
+        area: "AI Providers & Utils",
+        files: "src/providers/{Gemini,Groq,OpenAI,Ollama}Provider.js, ProviderRouter.js, comfy.js, logger.js, jsonRepair.js, MemoryCache.js",
+        bug: "Gemini gửi API key trên URL thay vì header & thiếu systemInstruction chuẩn; thiếu trần max_tokens; lỗi HTTP 400 làm ngắt mạch oan cả provider trong 60s; logger ghi đồng bộ fs.appendFileSync không xoay vòng; MemoryCache không giới hạn kích thước.",
+        fix: "Chuẩn hóa header x-goog-api-key + systemInstruction, đặt trần mặc định max_tokens: 800, không ngắt mạch khi gặp lỗi 400, chuyển logger sang bất đồng bộ có xoay vòng 10MB & che khóa bí mật, giới hạn maxSize = 1000 cho MemoryCache."
+      },
+      {
+        area: "Bot Modules & Events",
+        files: "modules/commands/minigame/{taixiu,baucua,sicbo,lode,dhbc}.js, tools/{say,vidgai}.js, qtv/anti.js, events/{anti,antithuhoi,antitagall,leave}.js, modules/commands/28 tệp lệnh",
+        bug: "Gọi connection.end() thay vì release(); lode.js crash khi đọc config.database.host; dhbc.js gọi sai checkCooldown và cộng thưởng nhầm bảng cũ; events/anti.js & qtv/anti.js crash MODULE_NOT_FOUND; antithuhoi.js ghi đĩa trên mọi tin nhắn kể cả nhóm tắt tính năng; 28 lệnh thiếu fallback BOT_PREFIX gây in chữ 'undefined'.",
+        fix: "Đổi sang connection.release(), sửa trọn vẹn lode.js & dhbc.js, sửa đường dẫn require & thư mục cache cho anti, kiểm tra bộ đệm RAM trước khi chụp tin nhắn ở antithuhoi, đồng bộ cờ chặn thông báo rời nhóm khi bot tự kick và thêm fallback || '!' cho toàn bộ 28 lệnh."
+      },
+      {
+        area: "Web Backend & Frontend",
+        files: "web/backend/{server.js,config/db.js,services/taixiuRoom.js,baucuaRoom.js,routes/*}, web/frontend/src/**",
+        bug: "Phòng Tài Xỉu/Bầu Cua thiếu khóa chống trả thưởng kép, chạy vòng lặp vô tận khi 0 người xem và gửi nhầm chat Bầu Cua sang phòng Tài Xỉu; SSE Hồ Câu Cá lỗi SQL 'no such column: avatar_url'; Frontend đọc nhầm err.response?.data khiến mất thông báo bị bắt giam khi đi cướp, lệch thể lực thực tế và kết nối SSE 2 lần.",
+        fix: "Thêm cờ isResolving + tạm dừng phòng khi vắng người + ghi lịch sử bất đồng bộ + đóng sạch khi tắt server; sửa SQL fishing.js; sửa đọc err.data, đồng bộ updateEnergy() toàn cục, bổ sung class CSS động và khóa currentPsidRef chống mở đúp SSE."
+      },
+      {
+        area: "DevOps & Tài liệu",
+        files: "package.json, Dockerfile, .dockerignore, ecosystem.config.js, nodemon.json, .env.example, DOCUMENTATION.md, scripts/*",
+        bug: "Dockerfile gọi patch-ws3fca.js không tồn tại; .dockerignore làm lộ .env/config.json/runtime vào image; thiếu gói ws trực tiếp; wipe-all-records.js xóa sạch CSDL không cần cờ xác nhận; DOCUMENTATION.md mô tả sai hoàn toàn kiến trúc Mirai cũ.",
+        fix: "Làm sạch Dockerfile/.dockerignore/package.json, gắn chốt chặn --confirm-wipe an toàn cho script bảo trì và viết lại DOCUMENTATION.md & .env.example khớp 100% kiến trúc thực tế."
+      }
+    ];
+
+    const PROPOSALS = [
+      // === GROUP 1: DB & ECONOMY ===
+      {
+        id: "DB-01",
+        group: "db",
+        severity: "CRITICAL",
+        category: "Chính xác chuyên môn & Chống Race Condition",
+        recommended: true,
+        title: "Tuần tự hóa giao dịch BEGIN IMMEDIATE trong modules/utils/database.js & hợp nhất kết nối Web",
+        files: "modules/utils/database.js, web/backend/routes/{fishing,rewards,robbery}.js",
+        evidence: "Hiện tại modules/utils/database.js dùng chung 1 đối tượng sqlite3.Database duy nhất nhưng getConnection().beginTransaction() không có hàng đợi khóa (mutex). Khi 2 người chơi đặt cược hoặc nhận thưởng cùng mili-giây, SQLite ném lỗi 'SQLITE_ERROR: cannot start a transaction within a transaction'. Ngoài ra fishing.js, rewards.js, robbery.js trên Web đang mở kết nối thứ 2 qua database.js và thực hiện kiểm tra số dư rồi mới trừ tiền bên ngoài giao dịch nguyên tử.",
+        proposal: "Bổ sung hàng đợi khóa giao dịch (async mutex queue) cho runTransaction(fn) sử dụng BEGIN IMMEDIATE ... COMMIT/ROLLBACK, đồng thời bọc toàn bộ thao tác điểm danh ngày, mua cần câu, bán toàn bộ cá và đi cướp trên Web vào trong giao dịch nguyên tử."
+      },
+      {
+        id: "DB-02",
+        group: "db",
+        severity: "CRITICAL",
+        category: "Cô lập Kinh tế theo Nhóm (psid, thread_id)",
+        recommended: true,
+        title: "Tách biệt quỹ ngân hàng bank_pool riêng cho từng nhóm chat (Server)",
+        files: "modules/commands/economy/cuop.js, web/backend/routes/robbery.js, modules/commands/minigame/{taixiu,baucua,sicbo}.js",
+        evidence: "Bảng bank_pool hiện chỉ có 1 dòng toàn cục (id = 1). Khi thành viên ở một nhóm nhỏ dùng lệnh '!cuop nganhang' hoặc cướp ngân hàng trên Web, họ lấy đi 5%–15% tổng quỹ thuế tích lũy của TẤT CẢ các nhóm cộng lại — vi phạm nghiêm trọng quy tắc cô lập kinh tế theo Server (thread_id) trong AGENTS.md.",
+        proposal: "Chuyển khóa chính bảng bank_pool sang thread_id (có migration tự động giữ nguyên dữ liệu an toàn) để thuế sòng bài và vụ cướp ngân hàng của nhóm nào chỉ tác động đúng nhóm đó."
+      },
+      {
+        id: "DB-03",
+        group: "db",
+        severity: "HIGH",
+        category: "Cô lập Kinh tế theo Nhóm",
+        recommended: true,
+        title: "Bổ sung thread_id cho active_effects, transfer_limits, quest_user_daily, bet_players & gỡ fallback chéo nhóm",
+        files: "modules/utils/{energySystem,questSystem}.js, modules/commands/economy/{use,chuyentien,quest}.js, src/services/EconomyTransferService.js",
+        evidence: "Các bảng hiệu ứng bùa (active_effects), hạn mức chuyển tiền ngày (transfer_limits) và nhiệm vụ hàng ngày (quest_user_daily) mới chỉ khóa theo psid mà thiếu thread_id; đồng thời energySystem.js:231-241 có đoạn fallback lấy dòng thể lực của nhóm khác nếu chưa tìm thấy ở nhóm hiện tại.",
+        proposal: "Mở rộng khóa kép (psid, thread_id) cho 4 bảng trên bằng script migration tự động khi khởi động và xóa bỏ đoạn fallback chéo nhóm trong energySystem.js."
+      },
+      {
+        id: "DB-04",
+        group: "db",
+        severity: "HIGH",
+        category: "Cô lập Ngữ cảnh AI",
+        recommended: true,
+        title: "Cô lập lịch sử trò chuyện AI (conversation_history) và tra cứu thành viên theo thread_id",
+        files: "src/database/schema/schema.sql, src/repositories/ConversationRepository.js, src/agent/context/ContextBuilder.js, src/agent/tools/ToolRegistry.js",
+        evidence: "Trong social_engine.sqlite, bảng conversation_history chỉ lưu theo (user_uid, character_id) mà không có cột thread_id, dẫn tới nội dung tâm sự riêng tư ở Inbox 1-1 có thể bị nạp vào ngữ cảnh khi người đó chat trong nhóm đông người. Tool search_user cũng đang GROUP BY psid trên toàn bộ CSDL thay vì chỉ tìm thành viên trong nhóm hiện tại.",
+        proposal: "Thêm cột thread_id (mặc định 'dm' cho 1-1) vào conversation_history để lịch sử hội thoại tách biệt theo từng nhóm, trong khi vẫn giữ bộ nhớ dài hạn (long_term_memory) thống nhất theo đúng quy tắc AGENTS.md; giới hạn search_user trong thread_id hiện tại."
+      },
+      {
+        id: "DB-05",
+        group: "db",
+        severity: "HIGH",
+        category: "Hiệu năng I/O (1 vCPU)",
+        recommended: true,
+        title: "Chặn ghi đồng bộ tệp outbound_frames.log (4.96 MB) từ thư viện FCA mà không chạm vào includes/f/",
+        files: "src/utils/fcaRuntimeGuard.js",
+        evidence: "Tệp includes/f/node_modules/fb-messenger-e2ee/dist/index.cjs:3657 gọi fs.appendFileSync('./outbound_frames.log', ...) trên MỌI gói tin mã hóa gửi đi, gây nghẽn đĩa I/O trên VPS 1 vCPU và làm phình tệp log vô hạn. Tuy nhiên thư mục includes/f/ là vùng cấm chỉnh sửa (Read-Only).",
+        proposal: "Bổ sung bộ lọc đường dẫn nhẹ ngay trong src/utils/fcaRuntimeGuard.js để bỏ qua (no-op) các lời gọi appendFileSync nhắm tới 'outbound_frames.log' mà không cần sửa dù chỉ 1 byte trong includes/f/."
+      },
+      {
+        id: "DB-06",
+        group: "db",
+        severity: "MEDIUM",
+        category: "Tính nhất quán & I/O",
+        recommended: true,
+        title: "Hợp nhất đường dẫn taixiu_soicau_history.json và chuyển sang ghi bất đồng bộ",
+        files: "modules/commands/minigame/taixiu.js, web/backend/services/taixiuRoom.js",
+        evidence: "Bot lưu lịch sử soi cầu tại modules/cache/taixiu_soicau_history.json bằng readFileSync/writeFileSync, trong khi nơi khác lại trỏ cache/taixiu_soicau_history.json.",
+        proposal: "Chuẩn hóa về một tệp duy nhất trong cache/taixiu_soicau_history.json thông qua module dùng chung có bộ đệm RAM và ghi đĩa bất đồng bộ."
+      },
+      {
+        id: "DB-07",
+        group: "db",
+        severity: "MEDIUM",
+        category: "Đồng bộ Logic Bot & Web",
+        recommended: true,
+        title: "Đồng bộ quy tắc Kinh tế giữa Bot và Web (Level khởi tạo, trần vay ngân hàng, hoàn trả VIP 5%)",
+        files: "modules/utils/database.js, modules/commands/economy/vay.js, web/backend/routes/{game,robbery}.js, web/backend/services/{taixiuRoom,baucuaRoom}.js",
+        evidence: "Tài khoản mới tạo qua Bot có level = 0 nhưng qua Web có level = 1; hoàn trả thua cược 5% cho VIP có trên Bot nhưng chưa áp dụng ở phòng Tài Xỉu/Bầu Cua Web; công thức trần vay và thời gian giam giữ khi cướp thất bại giữa Bot và Web đang lệch nhau.",
+        proposal: "Trích xuất hằng số kinh tế dùng chung để cả Messenger Bot và Web Game tính toán đồng nhất 100%."
+      },
+      {
+        id: "DB-08",
+        group: "db",
+        severity: "MEDIUM",
+        category: "Logic Tài chính",
+        recommended: true,
+        title: "Sửa lỗi tự reset đồng hồ lãi suất 24h khi kiểm tra số dư ngân hàng / khoản vay sớm",
+        files: "modules/commands/economy/bank.js, modules/commands/economy/vay.js",
+        evidence: "Trong bank.js và vay.js, khi người chơi gõ lệnh xem ngân hàng lúc chưa đủ 24 giờ (hoursPassed < 24), mã nguồn vẫn cập nhật last_bank_check = now, khiến người chơi kiểm tra thường xuyên sẽ không bao giờ nhận được lãi kép 24h.",
+        proposal: "Chỉ cập nhật mốc thời gian last_bank_check (và last_loan_interest) khi đã thực sự cộng lãi của chu kỳ 24 giờ."
+      },
+      {
+        id: "DB-09",
+        group: "db",
+        severity: "LOW",
+        category: "Cân bằng Game",
+        recommended: false,
+        title: "Quyết định cơ chế thực tế cho vật phẩm 'Bùa May Mắn' (lucky) trong Tài Xỉu & Sicbo",
+        files: "modules/commands/minigame/taixiu.js, modules/commands/minigame/sicbo.js",
+        evidence: "Hiện người chơi mua và bật Bùa May Mắn sẽ bị trừ lượt sử dụng và thấy dòng chữ 'Bùa May Mắn đang phát huy tác dụng!', nhưng kết quả xúc xắc bên dưới hoàn toàn dùng crypto.randomInt(1, 7) thuần túy không hề thay đổi tỷ lệ hay hoàn tiền.",
+        proposal: "Tùy bạn chọn: (A) Giữ xúc xắc công bằng 100% nhưng cho Bùa May Mắn cộng thêm +5% tiền thưởng khi thắng / hoàn 10% khi thua; hoặc (B) Gỡ vật phẩm này khỏi Shop nếu không muốn can thiệp tỷ lệ."
+      },
+
+      // === GROUP 2: SECURITY & POLICY ===
+      {
+        id: "SEC-01",
+        group: "sec",
+        severity: "CRITICAL",
+        category: "Bảo mật Xác thực Web",
+        recommended: true,
+        title: "Xóa khóa cứng JWT_SECRET mặc định trong web/backend/middleware/auth.js",
+        files: "web/backend/middleware/auth.js",
+        evidence: "auth.js đang dùng process.env.JWT_SECRET || 'darkwin_super_secret_cyberpunk_key_2026'. Nếu môi trường thiếu biến JWT_SECRET, bất kỳ ai biết chuỗi mặc định này đều có thể tự ký token giả mạo bất kỳ (psid, thread_id) nào để rút sạch tiền.",
+        proposal: "Bắt buộc nạp JWT_SECRET từ biến môi trường (hoặc sinh khóa ngẫu nhiên lưu vào runtime/.jwt_secret với quyền 0600 nếu chưa cấu hình) và từ chối dùng chuỗi cố định công khai."
+      },
+      {
+        id: "SEC-02",
+        group: "sec",
+        severity: "HIGH",
+        category: "Bảo mật API & Chống Brute-Force",
+        recommended: true,
+        title: "Tách cổng WEB_PORT=3001, giới hạn CORS và thêm Rate Limiter cho /api/auth/login",
+        files: "web/backend/server.js, web/backend/routes/auth.js, modules/commands/tools/web.js",
+        evidence: "Cả index.js và web/backend/server.js đều đọc chung process.env.PORT dẫn tới xung đột cổng 3000 khi cùng nạp .env; API đăng nhập chưa có giới hạn số lần thử mật khẩu sai; cors() đang mở toàn bộ tên miền và bcrypt.hash dùng cost = 8 hơi thấp.",
+        proposal: "Ưu tiên đọc process.env.WEB_PORT || 3001 cho Web Backend, thêm bộ chống dò mật khẩu trong RAM (tối đa 8 lần thất bại / 15 phút / IP+UID), hỗ trợ cấu hình CORS_ORIGINS và nâng bcrypt cost lên 10 cho mật khẩu mới."
+      },
+      {
+        id: "SEC-03",
+        group: "sec",
+        severity: "CRITICAL",
+        category: "Chống lộ Khóa & Session",
+        recommended: true,
+        title: "Sửa quy tắc .gitignore dòng 25 đang làm lộ khóa RandPass.json & chặn commit các tệp dump nhạy cảm",
+        files: ".gitignore",
+        evidence: "Dòng 25 của .gitignore có quy tắc phủ định '!/Horizon_Database/RandPass.json' ép Git theo dõi tệp khóa mật khẩu; đồng thời các tệp *.har, *.pcap và dữ liệu test JWT chưa bị chặn hoàn toàn.",
+        proposal: "Xóa dòng phủ định '!/Horizon_Database/RandPass.json' trong .gitignore và bổ sung quy tắc chặn *.har, *.pcap, *.xapk, outbound_frames.log."
+      },
+      {
+        id: "SEC-04",
+        group: "sec",
+        severity: "HIGH",
+        category: "Phân quyền Bot",
+        recommended: true,
+        title: "Khóa quyền Admin Bot (permission: 2) cho các lệnh quản trị Play Together (!ptg addcode/notify/sync)",
+        files: "modules/commands/tools/ptg.js",
+        evidence: "Lệnh ptg.js đang đặt permission: 0 cho toàn bộ lệnh con, cho phép bất kỳ thành viên thường nào gọi '!ptg notify' hoặc '!ptg addcode' để phát thông báo hàng loạt tới mọi nhóm trong hệ thống.",
+        proposal: "Giữ quyền xem giftcode cho thành viên (permission: 0), nhưng bắt buộc kiểm tra Admin Bot (permission: 2) đối với các nhánh addcode, delcode, notify và sync."
+      },
+      {
+        id: "SEC-05",
+        group: "sec",
+        severity: "HIGH",
+        category: "An toàn AI Tool & Bảo toàn Ví",
+        recommended: true,
+        title: "Bật xác nhận 2 bước cho AI tool kick_member và ngừng xóa trắng ví tiền khi kick thành viên",
+        files: "src/agent/tools/ToolRegistry.js, modules/commands/qtv/kick.js",
+        evidence: "Trong ToolRegistry.js, tool kick_member chưa bật requiresConfirmation: true (dễ bị prompt injection xúi AI kick nhầm), và đặc biệt là sau khi kick còn chạy DELETE FROM messenger_users xóa sạch tiền mặt, tiền gửi ngân hàng lẫn khoản nợ vay của người đó!",
+        proposal: "Đặt requiresConfirmation: true cho kick_member và giữ nguyên bản ghi messenger_users khi thành viên rời/bị kick khỏi nhóm (chỉ xóa khỏi danh sách thành viên hiện diện, không xóa tài sản hay nợ vay)."
+      },
+      {
+        id: "SEC-06",
+        group: "sec",
+        severity: "HIGH",
+        category: "Tuân thủ Luật 'No Fake Data'",
+        recommended: true,
+        title: "Xử lý dữ liệu trận đấu giả lập trong modules/commands/minigame/bongda.js",
+        files: "modules/commands/minigame/bongda.js",
+        evidence: "Hàm generateMockMatches() tự sinh danh sách trận đấu giả và chọn ngẫu nhiên tên cầu thủ ghi bàn mở tỷ số bằng Math.random(), vi phạm trực tiếp quy định 'No Fake Data: NEVER fabricate, hardcode mock/fake data, or simulate game/API responses' trong AGENTS.md.",
+        proposal: "Vô hiệu hóa hàm generateMockMatches() và thông báo rõ lệnh cá cược bóng đá đang bảo trì chờ kết nối nguồn API lịch thi đấu/tỷ số thực tế (hoặc bạn cung cấp API key thể thao thật để tôi tích hợp)."
+      },
+      {
+        id: "SEC-07",
+        group: "sec",
+        severity: "MEDIUM",
+        category: "Tuân thủ Luật 'No Fake Data'",
+        recommended: true,
+        title: "Kết nối Cửa Hàng (Shop) trên Web tới dữ liệu vật phẩm thật thay vì 4 thẻ mẫu cứng",
+        files: "web/frontend/src/components/Dashboard/DashboardScreen.jsx, web/backend/routes/game.js",
+        evidence: "Tab Cửa hàng trong DashboardScreen.jsx đang hiển thị 4 món đồ trang trí ghi cứng trên giao diện chưa có API mua thật.",
+        proposal: "Tạo endpoint GET /api/game/shop & POST /api/game/shop/buy đọc và mua trực tiếp các vật phẩm thật đang có trong hệ thống kinh tế Bot (Bánh mì/Nước tăng lực hồi thể lực, Bảo hiểm cướp, Thẻ VIP...) dùng chung bảng user_inventory."
+      },
+      {
+        id: "SEC-08",
+        group: "sec",
+        severity: "LOW",
+        category: "Chính xác chuyên môn AI",
+        recommended: true,
+        title: "Tách MockProvider khỏi chuỗi fallback AI trong môi trường chạy thật",
+        files: "src/agent/providers/ProviderRouter.js",
+        evidence: "Khi các nhà cung cấp AI thật tạm lỗi mạng, ProviderRouter có thể rơi xuống MockProvider trả lời câu mẫu giả lập.",
+        proposal: "Chỉ nạp MockProvider khi NODE_ENV === 'test', còn ở production thì trả về trạng thái bận chuẩn xác để AIGateway im lặng hoặc báo nhẹ nhàng."
+      },
+
+      // === GROUP 3: CLEANUP & DEAD CODE (~1.90 GB) ===
+      {
+        id: "CLN-01",
+        group: "clean",
+        severity: "HIGH",
+        category: "Giải phóng Ổ cứng (1.30 GB)",
+        recommended: true,
+        title: "Xóa tệp cài đặt game rác Play Together (.xapk) nặng 1.30 GB trong cache/",
+        files: "cache/Play+Together_+Friends+&+Party_2.30.0_APKPure.xapk",
+        evidence: "Một tệp APK/XAPK duy nhất chiếm tới 1.30 GB dung lượng đĩa hoàn toàn không phục vụ hoạt động của Messenger Bot hay Web Game.",
+        proposal: "Xóa vĩnh viễn tệp .xapk này để thu hồi ngay 1.30 GB dung lượng VPS."
+      },
+      {
+        id: "CLN-02",
+        group: "clean",
+        severity: "HIGH",
+        category: "Giải phóng Ổ cứng (545 MB)",
+        recommended: true,
+        title: "Dọn sạch 545 MB tệp nhạc tạm tồn đọng trong cache/music/ & tự động dọn theo TTL",
+        files: "cache/music/*, src/services/MusicService.js",
+        evidence: "Thư mục cache/music/ đang tích tụ hàng trăm tệp âm thanh cũ dung lượng 545 MB chưa được xóa sau khi gửi lên Messenger.",
+        proposal: "Xóa các tệp nhạc tạm cũ trong cache/music/ và thêm cơ chế tự động xóa tệp tạm sau khi stream gửi xong (kèm quét dọn các tệp quá 30 phút)."
+      },
+      {
+        id: "CLN-03",
+        group: "clean",
+        severity: "MEDIUM",
+        category: "Dọn rác Log & Tệp nhạy cảm (~21 MB)",
+        recommended: true,
+        title: "Xóa outbound_frames.log (4.96 MB), các bản chụp mạng runtime/*.har, *.pcap, *.png (15.5 MB) & tệp test JWT",
+        files: "outbound_frames.log, runtime/*.har, runtime/*.pcap, runtime/*.png, src/tests/{headers.txt,payload.txt,response.json,test_playtogether.js}",
+        evidence: "Các bản ghi bắt gói tin mạng (.har, .pcap), ảnh chụp màn hình gỡ lỗi cũ và tệp headers.txt đang chứa cookie/JWT phiên đăng nhập cũ không còn cần thiết.",
+        proposal: "Xóa sạch các tệp dump gỡ lỗi trên (tuyệt đối giữ nguyên bot.db, social_engine.sqlite và toàn bộ appstate đang chạy trong runtime/)."
+      },
+      {
+        id: "CLN-04",
+        group: "clean",
+        severity: "HIGH",
+        category: "Xóa Dead Code (67 tệp)",
+        recommended: true,
+        title: "Xóa 67 tệp khung Mirai/Sequelize cũ không bao giờ được gọi trong includes/ (giữ nguyên includes/f/)",
+        files: "includes/{listen.js,handle/*,controllers/*,database/*,datajson/*,login/*}",
+        evidence: "index.js đã tự xử lý toàn bộ sự kiện và dùng SQLite trực tiếp. 67 tệp ngoài includes/f/ là tàn dư từ source Mirai cũ (dùng Sequelize, chứa cả cookie Pinterest cũ trong datajson/pinter.js) với 0 lượt import trên toàn hệ thống.",
+        proposal: "Xóa các tệp chết bên ngoài includes/f/, bảo toàn nguyên vẹn 100% thư mục includes/f/ theo đúng quy tắc FCA Protection."
+      },
+      {
+        id: "CLN-05",
+        group: "clean",
+        severity: "MEDIUM",
+        category: "Xóa Dead Code (18 tệp)",
+        recommended: true,
+        title: "Gỡ bỏ 16 tệp Social Engine v1.0 bị thay thế bởi src/agent/ cùng database1.js & braveCookieExtractor.js",
+        files: "src/app.js, src/services/{Conversation,AIService,PromptBuilder,Character,Mood,Diary,Secret,SharedKnowledge}*.js, src/prompts/system.md, src/database/database1.js, src/utils/braveCookieExtractor.js",
+        evidence: "Hệ thống hiện tại vận hành hoàn toàn qua AIGateway -> AgentEngine (src/agent/). Nhánh Social Engine v1.0 cũ (src/app.js, PromptBuilder, Diary, Secret...), tệp trùng lặp database1.js và braveCookieExtractor.js không được bất kỳ module chạy thật nào gọi tới.",
+        proposal: "Dọn bỏ các tệp v1.0 trùng lặp (giữ lại đầy đủ các repository/service mà AgentEngine và ContextBuilder đang sử dụng như ConversationRepository, MemoryService, MusicService, EconomyTransferService)."
+      },
+      {
+        id: "CLN-06",
+        group: "clean",
+        severity: "MEDIUM",
+        category: "Xóa Dead Code trong modules/utils/",
+        recommended: true,
+        title: "Xóa modules/utils/aiAssistant.js (1,106 dòng cũ), bản sao lưu .bak_20260310 và 3 util không dùng",
+        files: "modules/utils/{aiAssistant.js,energySystem.js.bak_20260310,cacheManager.js,dataValidator.js,logger.js}",
+        evidence: "aiAssistant.js là bộ gọi Ollama qua WSL thế hệ cũ (nặng 1,106 dòng) đã được thay bằng AIGateway; các tệp cacheManager.js, dataValidator.js, logger.js trong modules/utils/ có 0 lượt require.",
+        proposal: "Xóa 5 tệp dư thừa trên để mã nguồn modules/utils/ gọn sạch, tránh nhầm lẫn khi bảo trì."
+      },
+      {
+        id: "CLN-07",
+        group: "clean",
+        severity: "LOW",
+        category: "Tối ưu Frontend Assets",
+        recommended: true,
+        title: "Xóa component cũ TaiXiu.jsx (368 dòng) và 6 ảnh GIF không sử dụng (~3.8 MB) trong web/frontend/",
+        files: "web/frontend/src/components/Games/TaiXiu.jsx, web/frontend/public/assets/*.gif (6 tệp không tham chiếu)",
+        evidence: "Web đã chuyển hoàn toàn sang TaiXiuMultiplayer.jsx; tệp TaiXiu.jsx cũ và 6 ảnh GIF trong public/assets/ không còn được import nhưng vẫn làm nặng thư mục build.",
+        proposal: "Xóa TaiXiu.jsx và các tệp GIF không được tham chiếu trong mã nguồn frontend."
+      },
+      {
+        id: "CLN-08",
+        group: "clean",
+        severity: "MEDIUM",
+        category: "Tối ưu Dependencies & Docker (~350 MB)",
+        recommended: true,
+        title: "Gỡ 11 gói npm không sử dụng khỏi package.json (gồm puppeteer, mysql2, ytdl-core...) & bỏ MySQL khỏi docker-compose.yml",
+        files: "package.json, docker-compose.yml, scripts/{migrate*,setup-db*}, windows/*",
+        evidence: "package.json đang khai báo 11 thư viện không hề được sử dụng hoặc đã bị thay thế: puppeteer (kéo ~300MB Chromium vi phạm quy tắc Chrome trên VPS!), mysql2, openai SDK, ytdl-core, yt-dlp-exec, ffmpeg (v0.0.4), google-tts-api, eld, pastebin-api, patch-package, sharp; docker-compose.yml vẫn khởi chạy container mysql:8.4 tốn hàng trăm MB RAM dù dự án chỉ dùng SQLite3.",
+        proposal: "Gỡ 11 gói dư thừa khỏi package.json, cập nhật docker-compose.yml thuần SQLite3 nhẹ nhàng cho Bot + Web, và dọn các script cài đặt MySQL/Windows cũ."
+      },
+      {
+        id: "CLN-09",
+        group: "clean",
+        severity: "LOW",
+        category: "Giảm nhiễu Workspace & Tiết kiệm Token",
+        recommended: false,
+        title: "Xóa hoặc chuyển tệp nháp prompt.md (6,409 dòng / ~35,000 token) ra khỏi thư mục gốc",
+        files: "prompt.md",
+        evidence: "Tệp prompt.md ở gốc dự án dài 6,409 dòng chứa lịch sử trao đổi thiết kế cũ, rất dễ bị các công cụ tìm kiếm ngữ cảnh hoặc graphify đọc nhầm gây tiêu tốn hàng chục nghìn token.",
+        proposal: "Xóa tệp prompt.md (hoặc chuyển vào thư mục lưu trữ ngoài workspace nếu bạn còn muốn giữ làm kỷ niệm)."
+      },
+
+      // === GROUP 4: AGENTS.MD, SKILLS & AI TOKENS ===
+      {
+        id: "AGT-01",
+        group: "agent",
+        severity: "HIGH",
+        category: "Chính xác hóa .agents/AGENTS.md",
+        recommended: true,
+        title: "Sửa lỗi toán học đường dẫn '../../', mâu thuẫn quy tắc và bổ sung social_engine.sqlite trong AGENTS.md",
+        files: ".agents/AGENTS.md",
+        evidence: "1) Dòng 47 hướng dẫn 'web/backend/... Anchor to root via path.resolve(__dirname, \"../../\")' bị thiếu 1 bậc khi gọi từ web/backend/routes/ hoặc config/ (đúng phải là '../../..'). 2) Dòng 44 cấm đường dẫn tương đối nhưng Dòng 85 lại ghi mở bot.db qua relative path. 3) Thiếu mô tả CSDL thứ hai runtime/social_engine.sqlite và bảo vệ thư mục runtime/appstates/. 4) Dòng 78 bắt Agent 'dừng ngay lập tức đòi user gửi file' gây lãng phí lượt hội thoại trong khi Agent đã có công cụ read_file đọc trực tiếp.",
+        proposal: "Cập nhật chính xác các đường dẫn mẫu, đồng bộ quy tắc mở SQLite, bổ sung social_engine.sqlite + runtime/appstates/ và đổi Dòng 78 thành tự động dùng read_file kiểm tra tệp liên quan trước khi sửa."
+      },
+      {
+        id: "AGT-02",
+        group: "agent",
+        severity: "HIGH",
+        category: "Tiết kiệm ~60% Always-On Token",
+        recommended: true,
+        title: "Tách .agents/AGENTS.md theo phân tầng: Core gọn nhẹ + web/AGENTS.md + Skill code-audit riêng",
+        files: ".agents/AGENTS.md, web/AGENTS.md, .agents/skills/code-audit/SKILL.md",
+        evidence: "Toàn bộ .agents/AGENTS.md (~1,950 token) hiện luôn bị nạp cứng vào MỌI lượt hội thoại kể cả khi bạn chỉ hỏi 1 câu ngắn hoặc chỉ sửa Bot mà không đụng tới Web UI, hay không yêu cầu kiểm toán.",
+        proposal: "Rút gọn .agents/AGENTS.md gốc xuống ~650 token chỉ chứa các quy tắc sống còn toàn cục; tách các quy tắc giao diện Cyberpunk/Mobile-First sang web/AGENTS.md và đóng gói quy trình báo cáo kiểm toán 3 bước thành skill .agents/skills/code-audit/SKILL.md chỉ nạp khi cần."
+      },
+      {
+        id: "AGT-03",
+        group: "agent",
+        severity: "HIGH",
+        category: "Chuẩn hóa Skill & Tiết kiệm ~11,000 Token",
+        recommended: true,
+        title: "Chuẩn hóa skill graphify sang công cụ Antigravity & tách Progressive Disclosure (<6 KB)",
+        files: "/home/leevawn/.gemini/config/skills/graphify/SKILL.md, /home/leevawn/.gemini/config/skills/graphify/references/build-pipeline.md",
+        evidence: "Tệp SKILL.md của graphify hiện nặng tới 51.4 KB (~13,000 token!) và dùng tên công cụ của Claude Code (Agent, Read tối đa 2000 dòng, Write, CLAUDE.md, claude_desktop_config.json) không khớp với Antigravity (invoke_subagent, read_file giới hạn 800 dòng / 46KB, write_file, AGENTS.md, mcp_config.json). Mỗi lần kích hoạt tra cứu đồ thị đơn giản đều nạp toàn bộ 45 KB hướng dẫn xây dựng đồ thị không cần thiết.",
+        proposal: "Chuyển đổi toàn bộ tên công cụ/giới hạn dòng sang chuẩn Antigravity và tách phần quy trình xây dựng đồ thị (Steps 1–9) sang references/build-pipeline.md, giúp SKILL.md nhẹ dưới 6 KB (tiết kiệm >85% token mỗi lần gọi skill)."
+      },
+      {
+        id: "AGT-04",
+        group: "agent",
+        severity: "MEDIUM",
+        category: "Tối ưu Quét Đồ thị Tri thức",
+        recommended: true,
+        title: "Tạo tệp .graphifyignore loại trừ includes/f/, Horizon_Database/, cache/ và runtime/",
+        files: ".graphifyignore",
+        evidence: "Nếu chạy graphify trên dự án này mà thiếu .graphifyignore, công cụ sẽ quét hàng chục nghìn dòng thư viện đóng gói sẵn trong includes/f/ và các tệp dữ liệu runtime gây tốn hàng trăm nghìn token vô ích.",
+        proposal: "Tạo .graphifyignore chuẩn ở gốc dự án để chỉ tập trung lập chỉ mục mã nguồn thực của bạn (index.js, src/, modules/, web/, scripts/)."
+      },
+      {
+        id: "AGT-05",
+        group: "agent",
+        severity: "MEDIUM",
+        category: "Tiết kiệm ~2,200 Token / Bài nhạc",
+        recommended: true,
+        title: "Bỏ lượt gọi LLM thứ 2 không cần thiết sau khi phát nhạc thành công trong AgentEngine.js",
+        files: "src/agent/AgentEngine.js",
+        evidence: "Khi người dùng nhờ AI bật nhạc, tool play_music đã tự tải và gửi tệp âm thanh kèm tiêu đề bài hát vào nhóm. Tuy nhiên AgentEngine vẫn gọi tiếp LLM vòng thứ 2 (gửi lại toàn bộ System Prompt + lịch sử + Tool Schemas) chỉ để sinh thêm 1 câu nói ngắn.",
+        proposal: "Cho phép các tool tự hoàn tất phản hồi như play_music kết thúc chu trình ngay sau khi gửi nhạc thành công (hoặc dùng câu phản hồi ngắn theo persona), cắt giảm 50% chi phí token và độ trễ cho tính năng nghe nhạc."
+      },
+      {
+        id: "AGT-06",
+        group: "agent",
+        severity: "LOW",
+        category: "Giảm gọi AI thừa trong Nhóm",
+        recommended: false,
+        title: "Thu hẹp cửa sổ tự bắt lời phiên mở 3 phút trong ReplyRouter.js",
+        files: "src/agent/router/ReplyRouter.js",
+        evidence: "Sau khi 1 thành viên gọi tên AI trong nhóm, ReplyRouter giữ phiên mở 3 phút cho người đó ngay cả với tin nhắn thường không reply vào Bot, đôi khi khiến AI trả lời chen ngang khi họ quay sang nói chuyện với bạn bè khác trong nhóm.",
+        proposal: "Trong nhóm đông người, chỉ duy trì tự động trả lời không cần gọi tên khi người dùng bấm Reply trực tiếp vào tin nhắn của Bot (hoặc giảm cửa sổ phiên mở xuống 45 giây)."
+      }
+    ];
+
+    const selectedIds = new Set(PROPOSALS.filter(p => p.recommended).map(p => p.id));
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function renderAutoFixed() {
+      const tbody = document.getElementById("autofixedBody");
+      tbody.innerHTML = AUTO_FIXED.map(row => `
+        <tr>
+          <td><span class="cat-tag">${escapeHtml(row.area)}</span></td>
+          <td><code>${escapeHtml(row.files)}</code></td>
+          <td>${escapeHtml(row.bug)}</td>
+          <td style="color: #a7f3d0;">${escapeHtml(row.fix)}</td>
+        </tr>
+      `).join("");
+    }
+
+    function buildCardHtml(item) {
+      const checked = selectedIds.has(item.id) ? "checked" : "";
+      const selClass = selectedIds.has(item.id) ? "selected" : "";
+      const recBadge = item.recommended
+        ? `<span class="cat-tag" style="background:rgba(16,185,129,0.16);color:#6ee7b7;">★ Khuyến nghị</span>`
+        : `<span class="cat-tag" style="background:rgba(148,163,184,0.14);color:#cbd5e1;">Tùy chọn</span>`;
+
+      return `
+        <article class="proposal-card ${selClass}" data-id="${item.id}">
+          <div class="proposal-header" onclick="toggleItem('${item.id}', event)">
+            <div class="proposal-left">
+              <input type="checkbox" class="proposal-checkbox" ${checked} onchange="toggleItem('${item.id}', event)" onclick="event.stopPropagation()" />
+              <div>
+                <div class="proposal-title-row">
+                  <span class="prop-id">${item.id}</span>
+                  <span class="sev sev-${item.severity}">${item.severity}</span>
+                  <span class="cat-tag">${escapeHtml(item.category)}</span>
+                  ${recBadge}
+                </div>
+                <div class="proposal-title">${escapeHtml(item.title)}</div>
+                <div style="margin-top:4px;font-size:0.8rem;color:var(--text-muted);">
+                  Tệp liên quan: <code>${escapeHtml(item.files)}</code>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="proposal-body">
+            <div class="detail-box">
+              <div class="detail-label">Bằng chứng &amp; Hệ quả hiện tại</div>
+              <div>${escapeHtml(item.evidence)}</div>
+            </div>
+            <div class="detail-box recommend">
+              <div class="detail-label">Đề xuất khắc phục</div>
+              <div>${escapeHtml(item.proposal)}</div>
+            </div>
+          </div>
+        </article>
+      `;
+    }
+
+    function getFilteredProposals(group) {
+      const q = document.getElementById("searchInput").value.trim().toLowerCase();
+      const sev = document.getElementById("sevFilter").value;
+      return PROPOSALS.filter(p => {
+        if (group && p.group !== group) return false;
+        if (sev !== "ALL" && p.severity !== sev) return false;
+        if (!q) return true;
+        const hay = `${p.id} ${p.title} ${p.files} ${p.category} ${p.evidence} ${p.proposal}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    function renderAllLists() {
+      const groups = ["db", "sec", "clean", "agent"];
+      for (const g of groups) {
+        const items = getFilteredProposals(g);
+        document.getElementById(`list-${g}`).innerHTML = items.length
+          ? items.map(buildCardHtml).join("")
+          : `<div class="panel-card" style="color:var(--text-muted);">Không có đề xuất nào khớp bộ lọc hiện tại.</div>`;
+      }
+      const allItems = getFilteredProposals(null);
+      document.getElementById("list-all").innerHTML = allItems.length
+        ? allItems.map(buildCardHtml).join("")
+        : `<div class="panel-card" style="color:var(--text-muted);">Không có đề xuất nào khớp bộ lọc hiện tại.</div>`;
+      updateSummary();
+    }
+
+    function toggleItem(id, event) {
+      if (selectedIds.has(id)) {
+        selectedIds.delete(id);
+      } else {
+        selectedIds.add(id);
+      }
+      renderAllLists();
+    }
+
+    function selectPreset(mode) {
+      selectedIds.clear();
+      for (const p of PROPOSALS) {
+        if (mode === "all") selectedIds.add(p.id);
+        else if (mode === "recommended" && p.recommended) selectedIds.add(p.id);
+        else if (mode === "cleanup" && p.group === "clean") selectedIds.add(p.id);
+        else if (mode === "critical" && (p.severity === "CRITICAL" || p.severity === "HIGH")) selectedIds.add(p.id);
+      }
+      renderAllLists();
+    }
+
+    function generatePromptText() {
+      const chosen = PROPOSALS.filter(p => selectedIds.has(p.id));
+      if (chosen.length === 0) {
+        return "Chưa có đề xuất nào được chọn.";
+      }
+      const lines = chosen.map(p => `- [${p.id}] ${p.title}`);
+      return `Tôi duyệt thực thi ${chosen.length} đề xuất sau từ audit-report.html:\n` + lines.join("\n") + `\n\nHãy tiến hành thực hiện sạch sẽ, kiểm thử đầy đủ và giữ nguyên các quy tắc an toàn trong AGENTS.md.`;
+    }
+
+    function updateSummary() {
+      const count = selectedIds.size;
+      let diskMB = 0;
+      if (selectedIds.has("CLN-01")) diskMB += 1330;
+      if (selectedIds.has("CLN-02")) diskMB += 545;
+      if (selectedIds.has("CLN-03")) diskMB += 21;
+      if (selectedIds.has("CLN-07")) diskMB += 4;
+      if (selectedIds.has("CLN-08")) diskMB += 350;
+      const diskLabel = diskMB >= 1000 ? `~${(diskMB / 1024).toFixed(2)} GB` : `~${diskMB} MB`;
+
+      document.getElementById("selectionSummary").innerHTML =
+        `Đang chọn <strong>${count} / ${PROPOSALS.length}</strong> đề xuất · Ước tính giải phóng thêm: <strong class="text-cyan">${diskLabel}</strong>`;
+      document.getElementById("approvalPromptText").value = generatePromptText();
+    }
+
+    function openApprovalModal() {
+      updateSummary();
+      document.getElementById("approvalModal").classList.add("open");
+    }
+
+    function closeApprovalModal() {
+      document.getElementById("approvalModal").classList.remove("open");
+    }
+
+    async function copyApprovalPrompt() {
+      const text = generatePromptText();
+      document.getElementById("approvalPromptText").value = text;
+      try {
+        await navigator.clipboard.writeText(text);
+        const toast = document.getElementById("toast");
+        toast.style.display = "block";
+        setTimeout(() => { toast.style.display = "none"; }, 2600);
+      } catch (err) {
+        openApprovalModal();
+        const ta = document.getElementById("approvalPromptText");
+        ta.select();
+        document.execCommand("copy");
+      }
+    }
+
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+      });
+    });
+
+    document.getElementById("searchInput").addEventListener("input", renderAllLists);
+    document.getElementById("sevFilter").addEventListener("change", renderAllLists);
+
+    renderAutoFixed();
+    renderAllLists();
+  </script>
+</body>
+</html>

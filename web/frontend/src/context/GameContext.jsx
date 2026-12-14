@@ -53,12 +53,27 @@ export function GameProvider({ children }) {
         });
     }, []);
 
+    /**
+     * Cập nhật thể lực tức thì sau câu cá, làm việc, cướp bóc
+     */
+    const updateEnergy = useCallback((newEnergy, newMaxEnergy) => {
+        setProfile(prev => {
+            if (!prev) return prev;
+            return {
+                ...prev,
+                energy: newEnergy !== undefined ? Number(newEnergy) : prev.energy,
+                max_energy: newMaxEnergy !== undefined ? Number(newMaxEnergy) : prev.max_energy
+            };
+        });
+    }, []);
+
     const value = {
         profile,
         loading,
         error,
         refreshProfile,
         updateBalance,
+        updateEnergy,
         switchServer
     };
 

@@ -13,15 +13,31 @@ function ensureDir() {
   }
 }
 
-// Đọc cài đặt
+// Đọc cài đặt (có cache RAM mtime/3s để không block event loop trên mọi tin nhắn)
+let _settingsCache = null;
+let _settingsMtimeMs = 0;
+let _settingsCheckedAt = 0;
+
 function getSettings() {
+  const now = Date.now();
+  if (_settingsCache && now - _settingsCheckedAt < 3000) {
+    return _settingsCache;
+  }
+  _settingsCheckedAt = now;
   ensureDir();
   try {
     if (fs.existsSync(SETTINGS_PATH)) {
-      return JSON.parse(fs.readFileSync(SETTINGS_PATH, "utf8"));
+      const st = fs.statSync(SETTINGS_PATH);
+      if (_settingsCache && st.mtimeMs === _settingsMtimeMs) {
+        return _settingsCache;
+      }
+      _settingsMtimeMs = st.mtimeMs;
+      _settingsCache = JSON.parse(fs.readFileSync(SETTINGS_PATH, "utf8")) || {};
+      return _settingsCache;
     }
   } catch {}
-  return {};
+  _settingsCache = {};
+  return _settingsCache;
 }
 
 // Lấy file lưu tin nhắn
@@ -149,18 +165,18 @@ module.exports = {
     execute: async ({ api, event }) => {
     if (!event.threadID) return;
 
+    // Bỏ qua ngay từ đầu nếu nhóm này chưa bật antithuhoi (tránh ghi snapshot ra đĩa ở mọi tin nhắn!)
+    const settings = getSettings();
+    if (!settings[event.threadID]) {
+      return;
+    }
+
     if (event.type === "message") {
       try {
         await appendMessageSnapshot(api, event);
       } catch (err) {
         console.error("❌ Lỗi cập nhật snapshot antithuhoi:", err);
       }
-      return;
-    }
-
-    const settings = getSettings();
-    if (!settings[event.threadID]) {
-      // ANTITHUHOI chưa được bật cho nhóm này
       return;
     }
 

@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 
 export default function EarnHubDrawer({ isOpen, onClose, onRewardClaimed }) {
-    const { profile, updateBalance } = useGame();
+    const { profile, updateBalance, updateEnergy } = useGame();
     const { gameToken } = useAuth();
 
     // Mode trong Drawer: 'MENU' | 'WORK' | 'CHECKIN_SUCCESS'
@@ -40,6 +40,9 @@ export default function EarnHubDrawer({ isOpen, onClose, onRewardClaimed }) {
         api.getRewardsOverview(token).then(res => {
             if (res.success) {
                 setOverview(res);
+                if (res.currentEnergy !== undefined) {
+                    updateEnergy(res.currentEnergy, res.maxEnergy);
+                }
             }
         }).catch(() => {});
     };

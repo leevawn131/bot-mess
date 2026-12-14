@@ -211,6 +211,11 @@ class AIRateLimiter {
       const lastWarnTime = this.warnDebounceMap.get(cacheKey) || 0;
       const shouldWarn = (now - lastWarnTime >= WARN_DEBOUNCE_MS);
       if (shouldWarn) {
+        if (this.warnDebounceMap.size >= 2000) {
+          for (const [k, ts] of this.warnDebounceMap.entries()) {
+            if (now - ts >= WARN_DEBOUNCE_MS) this.warnDebounceMap.delete(k);
+          }
+        }
         this.warnDebounceMap.set(cacheKey, now);
       }
 
@@ -229,9 +234,18 @@ class AIRateLimiter {
       };
     }
 
-    // 6. Cho phép tương tác và tăng count
+    // 6. Cho phép tương tác và tăng count (cắt tỉa cache RAM khi vượt 2000 mục để tránh rò rỉ bộ nhớ)
     record.count += 1;
     record.lastUpdate = now;
+    if (!this.memoryCache.has(cacheKey) && this.memoryCache.size >= 2000) {
+      for (const [k, rec] of this.memoryCache.entries()) {
+        if (now - rec.windowStart >= WINDOW_MS) this.memoryCache.delete(k);
+      }
+      if (this.memoryCache.size >= 2000) {
+        const oldestKey = this.memoryCache.keys().next().value;
+        if (oldestKey !== undefined) this.memoryCache.delete(oldestKey);
+      }
+    }
     this.memoryCache.set(cacheKey, record);
 
     // Lưu bền vững vào SQLite (UPSERT)

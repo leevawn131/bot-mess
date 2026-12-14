@@ -1,6 +1,6 @@
 const { getThreadInfoCached } = require("../../utils/threadInfo");
 require("dotenv").config();
-const PREFIX = process.env.BOT_PREFIX;
+const PREFIX = process.env.BOT_PREFIX || "!";
 
 const config = {
   name: "thongbao",

@@ -1,4 +1,6 @@
-const { checkCooldown } = require("../../utils/cooldown");
+const path = require("path");
+const { checkCooldown } = require(path.resolve(__dirname, "../../utils/cooldown"));
+const { isAdminBot } = require(path.resolve(__dirname, "../../utils/checkPermission"));
 const {
   SEPARATOR,
   fetchPTGRoleName,
@@ -37,13 +39,21 @@ module.exports = {
       global.client.api = api;
     }
 
+    const sub = String(args[0] || "").trim().toLowerCase();
+    const ADMIN_ONLY_SUBS = new Set(["addcode", "delcode", "notify", "thongbao", "sync", "crawl", "cao"]);
+    if (ADMIN_ONLY_SUBS.has(sub) && !isAdminBot(senderID, api)) {
+      return api.sendMessage(
+        "❌ Chỉ Admin Bot (permission: 2) mới có quyền sử dụng các lệnh quản trị Giftcode Play Together (addcode / notify / sync)!",
+        threadID,
+        messageID
+      );
+    }
+
     // Cooldown 2s
     const cd = checkCooldown({ command: "ptg", key: senderID, durationMs: 2000 });
     if (!cd.allowed) {
       return api.sendMessage(`⏳ Vui lòng đợi ${cd.timeLeft}s trước khi tiếp tục.`, threadID, messageID);
     }
-
-    const sub = String(args[0] || "").trim().toLowerCase();
 
     // 1. LỆNH LIST: Xem danh sách ID đã nhập cho nhóm hiện tại
     if (sub === "list") {
@@ -307,7 +317,12 @@ module.exports = {
     }
 
     // MENU HƯỚNG DẪN MẶC ĐỊNH
-    const menuMsg = `🎮 HỖ TRỢ PLAY TOGETHER • GIFTCODE\n${SEPARATOR}\n1. ${prefix}ptg list → Danh sách ID tài khoản đã lưu\n2. ${prefix}ptg add <ID> → Thêm ID (tự lấy tên nhân vật)\n3. ${prefix}ptg del <ID> → Xóa ID tài khoản\n4. ${prefix}ptg code → Xem danh sách Giftcode còn hạn\n5. ${prefix}ptg code all → Tự động nhập tất cả Code vào game\n6. ${prefix}ptg addcode <Mã> → Đóng góp Giftcode mới\n7. ${prefix}ptg notify on/off → Bật/tắt nhận thông báo Giftcode mới\n8. ${prefix}ptg sync → Quét và cập nhật Giftcode mới từ internet\n${SEPARATOR}\n💡 Reply (phản hồi) số từ 1 đến 5 hoặc 8 để thao tác nhanh!`;
+    const isBotAdminUser = isAdminBot(senderID, api);
+    let menuMsg = `🎮 HỖ TRỢ PLAY TOGETHER • GIFTCODE\n${SEPARATOR}\n1. ${prefix}ptg list → Danh sách ID tài khoản đã lưu\n2. ${prefix}ptg add <ID> → Thêm ID (tự lấy tên nhân vật)\n3. ${prefix}ptg del <ID> → Xóa ID tài khoản\n4. ${prefix}ptg code → Xem danh sách Giftcode còn hạn\n5. ${prefix}ptg code all → Tự động nhập tất cả Code vào game`;
+    if (isBotAdminUser) {
+      menuMsg += `\n6. ${prefix}ptg addcode <Mã> → [Admin] Thêm Giftcode & phát thông báo\n7. ${prefix}ptg notify on/off → [Admin] Bật/tắt nhận thông báo Giftcode\n8. ${prefix}ptg sync → [Admin] Quét và đồng bộ Giftcode mới`;
+    }
+    menuMsg += `\n${SEPARATOR}\n💡 Reply (phản hồi) số từ 1 đến 5${isBotAdminUser ? " (hoặc 8)" : ""} để thao tác nhanh!`;
 
     return api.sendMessage(menuMsg, threadID, (err, info) => {
       if (!err && info?.messageID) {

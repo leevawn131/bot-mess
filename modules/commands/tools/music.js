@@ -1,100 +1,96 @@
-const { exec, execSync } = require("child_process");
+const { execFile } = require("child_process");
 const util = require("util");
-const execPromise = util.promisify(exec);
+const execFilePromise = util.promisify(execFile);
 const fs = require("fs");
 const path = require("path");
 const axios = require("axios");
-const { getConnection } = require("../../utils/database");
+const { getConnection } = require(path.resolve(__dirname, "../../utils/database"));
 const {
   consumeEnergy,
   readAndSyncEnergy,
-} = require("../../utils/energySystem");
+} = require(path.resolve(__dirname, "../../utils/energySystem"));
 
 const SEARCH_CACHE_TTL = 5 * 60 * 1000;
+const MAX_SEARCH_CACHE_KEYS = 200;
 
 // ==========================================
-// 🛠️ YT-DLP CLI HELPERS
+// 🛠️ YT-DLP CLI HELPERS (SAFE EXECFILE ARGS)
 // ==========================================
 
-function getYtDlpBaseCommand() {
+function getYtDlpExecutable() {
   const envBin = String(process.env.YTDLP_BIN || "").trim();
-  if (envBin) return `"${envBin}"`;
+  if (envBin) return { bin: envBin, prefixArgs: [] };
   const venvPython = path.resolve(__dirname, "../../../.venv/bin/python");
-  if (fs.existsSync(venvPython)) return `"${venvPython}" -m yt_dlp`;
-  return "yt-dlp";
+  if (fs.existsSync(venvPython)) return { bin: venvPython, prefixArgs: ["-m", "yt_dlp"] };
+  return { bin: "yt-dlp", prefixArgs: [] };
 }
 
-function getYtDlpCookieArg() {
+function getYtDlpCookieFile() {
   const candidates = [
     process.env.YTDLP_COOKIES_FILE,
     path.resolve(__dirname, "../../../youtube_cookies.txt"),
     path.resolve(__dirname, "../../../cache/youtube_cookies.txt"),
-    path.resolve(process.cwd(), "youtube_cookies.txt"),
-    path.resolve(process.cwd(), "cache/youtube_cookies.txt"),
     path.resolve(process.env.HOME || "", ".config/yt-dlp/cookies.txt"),
   ].filter(Boolean);
 
   for (const cookieFile of candidates) {
     try {
       if (fs.existsSync(cookieFile) && fs.statSync(cookieFile).size > 0) {
-        return `--cookies "${cookieFile}"`;
+        return cookieFile;
       }
     } catch (_) {}
   }
-  return "";
+  return null;
 }
 
-function getYtDlpJsRuntimeArg() {
+function getYtDlpJsRuntimeArgValue() {
   const envNode = String(process.env.YTDLP_NODE_BIN || "").trim();
-  if (envNode && fs.existsSync(envNode)) return `--js-runtimes "node:${envNode}"`;
+  if (envNode && fs.existsSync(envNode)) return `node:${envNode}`;
   const execPath = String(process.execPath || "").trim();
-  if (execPath && fs.existsSync(execPath)) return `--js-runtimes "node:${execPath}"`;
-  return `--js-runtimes node`;
+  if (execPath && fs.existsSync(execPath)) return `node:${execPath}`;
+  return "node";
 }
 
-function buildYtDlpCommand(mainArgs, cacheDir) {
+function buildYtDlpArgs(mainArgs = [], cacheDir, includeCookies = true) {
   const defaultCacheDir = path.resolve(__dirname, "../../../cache/music");
   const targetDir = cacheDir || defaultCacheDir;
   if (!fs.existsSync(targetDir)) {
     try { fs.mkdirSync(targetDir, { recursive: true }); } catch (_) {}
   }
-  const cookie = getYtDlpCookieArg();
-  const jsRuntime = getYtDlpJsRuntimeArg();
-  const extra = [
-    cookie,
-    jsRuntime,
-    `--paths "${targetDir}"`,
+  const { bin, prefixArgs } = getYtDlpExecutable();
+  const args = [...prefixArgs];
+  if (includeCookies) {
+    const cookieFile = getYtDlpCookieFile();
+    if (cookieFile) args.push("--cookies", cookieFile);
+  }
+  args.push(
+    "--js-runtimes", getYtDlpJsRuntimeArgValue(),
+    "--paths", targetDir,
     "--no-simulate",
     "--ignore-config",
     "--no-download-archive",
     "--force-overwrites",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return `${getYtDlpBaseCommand()} ${extra} ${mainArgs}`.trim();
+    ...mainArgs
+  );
+  return { bin, args };
 }
 
-async function execYtDlpCommand(command, options = {}) {
+async function execYtDlpArgs(mainArgs, cacheDir, options = {}) {
+  const execOpts = {
+    timeout: 120000,
+    maxBuffer: 10 * 1024 * 1024,
+    encoding: "utf8",
+    ...options,
+  };
+  const primary = buildYtDlpArgs(mainArgs, cacheDir, true);
   try {
-    const { stdout } = await execPromise(command, {
-      stdio: "pipe",
-      timeout: 120000,
-      maxBuffer: 10 * 1024 * 1024,
-      encoding: "utf8",
-      ...options,
-    });
+    const { stdout } = await execFilePromise(primary.bin, primary.args, execOpts);
     return stdout;
   } catch (error) {
     const msg = String(error.message || "");
-    if ((msg.includes("403") || msg.includes("Forbidden") || msg.includes("Sign in")) && command.includes("--cookies")) {
-      const commandNoCookies = command.replace(/--cookies\s+"[^"]+"/g, "").replace(/--cookies\s+\S+/g, "");
-      const { stdout } = await execPromise(commandNoCookies, {
-        stdio: "pipe",
-        timeout: 120000,
-        maxBuffer: 10 * 1024 * 1024,
-        encoding: "utf8",
-        ...options,
-      });
+    if ((msg.includes("403") || msg.includes("Forbidden") || msg.includes("Sign in")) && primary.args.includes("--cookies")) {
+      const retry = buildYtDlpArgs(mainArgs, cacheDir, false);
+      const { stdout } = await execFilePromise(retry.bin, retry.args, execOpts);
       return stdout;
     }
     throw error;
@@ -145,7 +141,7 @@ async function ensureMp3Format(filePath) {
   }
 
   try {
-    await execPromise(`ffmpeg -y -i "${filePath}" -q:a 2 "${mp3Path}"`, { timeout: 30000 });
+    await execFilePromise("ffmpeg", ["-y", "-i", filePath, "-q:a", "2", mp3Path], { timeout: 30000 });
     if (fs.existsSync(mp3Path)) {
       try { fs.unlinkSync(filePath); } catch (_) {}
       return mp3Path;
@@ -162,8 +158,7 @@ async function ensureMp3Format(filePath) {
 
 async function getYouTubeTitle(url) {
   try {
-    const cmd = buildYtDlpCommand(`-j "${url}"`);
-    const out = await execYtDlpCommand(cmd, { timeout: 8000 });
+    const out = await execYtDlpArgs(["-j", "--", String(url)], undefined, { timeout: 8000 });
     const info = JSON.parse(out);
     if (info?.title) return info.title;
   } catch (_) {}
@@ -179,28 +174,21 @@ async function getYouTubeTitle(url) {
 }
 
 async function downloadYouTubeTomusic(url, cacheDir) {
-  const videoIdMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+  const videoIdMatch = String(url || "").match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
   const videoId = videoIdMatch ? videoIdMatch[1] : `yt_${Date.now()}`;
-  const mp3Path = path.join(cacheDir, `${videoId}.mp3`);
-  const m4aPath = path.join(cacheDir, `${videoId}.m4a`);
-  const outputBase = path.join(cacheDir, videoId);
-
-  const existing = findFirstExistingAudio(outputBase);
-  if (existing) {
-    const finalMp3 = await ensureMp3Format(existing);
-    const title = await getYouTubeTitle(url);
-    return { audioPath: finalMp3, title };
-  }
+  const uniqueBase = `${videoId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const mp3Path = path.join(cacheDir, `${uniqueBase}.mp3`);
+  const m4aPath = path.join(cacheDir, `${uniqueBase}.m4a`);
+  const outputBase = path.join(cacheDir, uniqueBase);
 
   console.log("📥 Tải audio từ YouTube (MP3 format):", videoId);
 
   // 1. Tải MP3 trực tiếp (FFmpeg extract)
   try {
-    const cmd = buildYtDlpCommand(
-      `-x --audio-format mp3 --audio-quality 128K --print "title:%(title)s" -o "${videoId}.%(ext)s" "${url}"`,
+    const out = await execYtDlpArgs(
+      ["-x", "--audio-format", "mp3", "--audio-quality", "128K", "--print", "title:%(title)s", "-o", `${uniqueBase}.%(ext)s`, "--", String(url)],
       cacheDir
     );
-    const out = await execYtDlpCommand(cmd);
     const title = extractPrintedTitle(out) || (await getYouTubeTitle(url));
     let audioPath = fs.existsSync(mp3Path) ? mp3Path : findFirstExistingAudio(outputBase);
     if (audioPath) {
@@ -213,11 +201,10 @@ async function downloadYouTubeTomusic(url, cacheDir) {
 
   // 2. Fallback: Fast M4A download rồi tự convert sang MP3
   try {
-    const cmd = buildYtDlpCommand(
-      `-f "bestaudio[ext=m4a]/bestaudio" --print "title:%(title)s" -o "${videoId}.%(ext)s" "${url}"`,
+    const out = await execYtDlpArgs(
+      ["-f", "bestaudio[ext=m4a]/bestaudio", "--print", "title:%(title)s", "-o", `${uniqueBase}.%(ext)s`, "--", String(url)],
       cacheDir
     );
-    const out = await execYtDlpCommand(cmd);
     const title = extractPrintedTitle(out) || (await getYouTubeTitle(url));
     let audioPath = fs.existsSync(m4aPath) ? m4aPath : findFirstExistingAudio(outputBase);
     if (audioPath) {
@@ -233,8 +220,7 @@ async function downloadYouTubeTomusic(url, cacheDir) {
 
 async function getSoundCloudTitle(url) {
   try {
-    const cmd = buildYtDlpCommand(`-j "${url}"`);
-    const out = await execYtDlpCommand(cmd, { timeout: 8000 });
+    const out = await execYtDlpArgs(["-j", "--", String(url)], undefined, { timeout: 8000 });
     const info = JSON.parse(out);
     if (info?.title) return info.title;
   } catch (_) {}
@@ -242,23 +228,15 @@ async function getSoundCloudTitle(url) {
 }
 
 async function downloadSoundCloudTomusic(url, cacheDir) {
-  const safeId = Buffer.from(url).toString("base64").replace(/[^a-zA-Z0-9]/g, "").slice(0, 24);
-  const filenameBase = `sc_${safeId}`;
+  const safeId = Buffer.from(String(url || "")).toString("base64").replace(/[^a-zA-Z0-9]/g, "").slice(0, 24);
+  const filenameBase = `sc_${safeId}_${Date.now()}`;
   const outputBase = path.join(cacheDir, filenameBase);
 
-  const cached = findFirstExistingAudio(outputBase);
-  if (cached) {
-    const finalMp3 = await ensureMp3Format(cached);
-    const title = await getSoundCloudTitle(url);
-    return { audioPath: finalMp3, title };
-  }
-
   console.log("📥 Tải audio từ SoundCloud...");
-  const cmd = buildYtDlpCommand(
-    `-f "http_mp3/hls_mp3/bestaudio[ext=mp3]/bestaudio" -x --audio-format mp3 --print "title:%(title)s" -o "${filenameBase}.%(ext)s" "${url}"`,
+  const out = await execYtDlpArgs(
+    ["-f", "http_mp3/hls_mp3/bestaudio[ext=mp3]/bestaudio", "-x", "--audio-format", "mp3", "--print", "title:%(title)s", "-o", `${filenameBase}.%(ext)s`, "--", String(url)],
     cacheDir
   );
-  const out = await execYtDlpCommand(cmd);
   const title = extractPrintedTitle(out) || (await getSoundCloudTitle(url));
   let audioPath = findFirstExistingAudio(outputBase);
 
@@ -361,6 +339,9 @@ async function searchYouTubeList(query, limit = 5) {
     });
     const parsed = parseYouTubeSearchResults(res.data, limit);
     if (parsed.length > 0) {
+      if (Object.keys(global.musicSearchCache).length >= MAX_SEARCH_CACHE_KEYS) {
+        delete global.musicSearchCache[Object.keys(global.musicSearchCache)[0]];
+      }
       global.musicSearchCache[cacheKey] = { ts: Date.now(), results: parsed };
       return parsed;
     }
@@ -368,10 +349,10 @@ async function searchYouTubeList(query, limit = 5) {
     console.log("⚠️ Search page scrape failed:", e.message);
   }
 
-  // 2. Fallback: yt-dlp search CLI
+  // 2. Fallback: yt-dlp search CLI (an toàn qua execFile array args)
   try {
-    const cmd = buildYtDlpCommand(`"ytsearch${limit}:${query}" --dump-json -j`);
-    const raw = await execYtDlpCommand(cmd, { timeout: 10000 });
+    const safeLimit = Math.max(1, Math.min(10, parseInt(limit, 10) || 5));
+    const raw = await execYtDlpArgs([`ytsearch${safeLimit}:${query}`, "--dump-json", "-j"], undefined, { timeout: 10000 });
     const results = [];
     for (const line of raw.split(/\r?\n/).filter(Boolean)) {
       try {
@@ -386,7 +367,10 @@ async function searchYouTubeList(query, limit = 5) {
       } catch (_) {}
     }
     if (results.length > 0) {
-      const slice = results.slice(0, limit);
+      const slice = results.slice(0, safeLimit);
+      if (Object.keys(global.musicSearchCache).length >= MAX_SEARCH_CACHE_KEYS) {
+        delete global.musicSearchCache[Object.keys(global.musicSearchCache)[0]];
+      }
       global.musicSearchCache[cacheKey] = { ts: Date.now(), results: slice };
       return slice;
     }
@@ -449,22 +433,61 @@ async function sendAudioResult({ api, threadID, messageID, result, energyUse }) 
 
   const title = (result.title || "Unknown").substring(0, 100);
   const energyText = energyUse ? `\n⚡ Thể lực: -25 (${energyUse.energy}/${energyUse.maxEnergy})` : "";
-  const msgObj = {
-    body: `🎵 ${title}${energyText}`,
-    attachment: fs.createReadStream(result.audioPath),
+  const resolvedAudioPath = path.resolve(result.audioPath);
+  const activeStreams = (global.activeMusicStreams = global.activeMusicStreams || new Set());
+  activeStreams.add(resolvedAudioPath);
+
+  const audioStream = fs.createReadStream(resolvedAudioPath);
+  let streamClosed = false;
+  let sendDone = false;
+
+  const safeReleaseAndUnlink = () => {
+    activeStreams.delete(resolvedAudioPath);
+    const t = setTimeout(() => {
+      if (!activeStreams.has(resolvedAudioPath)) {
+        fs.promises.unlink(resolvedAudioPath).catch(() => {});
+      }
+    }, 5000);
+    if (typeof t.unref === "function") t.unref();
   };
 
-  if (messageID) {
-    await api.sendMessage(msgObj, threadID, undefined, messageID);
-  } else {
-    await api.sendMessage(msgObj, threadID);
-  }
+  const onStreamFinished = () => {
+    if (streamClosed) return;
+    streamClosed = true;
+    if (sendDone) safeReleaseAndUnlink();
+  };
 
-  setTimeout(() => {
-    try {
-      if (fs.existsSync(result.audioPath)) fs.unlinkSync(result.audioPath);
-    } catch (_) {}
-  }, 10000);
+  audioStream.once("close", onStreamFinished);
+  audioStream.once("end", onStreamFinished);
+  audioStream.once("error", onStreamFinished);
+
+  const msgObj = {
+    body: `🎵 ${title}${energyText}`,
+    attachment: audioStream,
+  };
+
+  try {
+    if (messageID) {
+      await api.sendMessage(msgObj, threadID, undefined, messageID);
+    } else {
+      await api.sendMessage(msgObj, threadID);
+    }
+  } finally {
+    sendDone = true;
+    if (streamClosed || audioStream.destroyed) {
+      safeReleaseAndUnlink();
+    } else {
+      const fallback = setTimeout(() => {
+        if (audioStream.bytesRead === 0 && !streamClosed) {
+          try { audioStream.destroy(); } catch (_) {}
+        }
+        if (streamClosed || audioStream.destroyed) {
+          safeReleaseAndUnlink();
+        }
+      }, 60000);
+      if (typeof fallback.unref === "function") fallback.unref();
+    }
+  }
 }
 
 // ==========================================
@@ -564,6 +587,7 @@ module.exports = {
 
   handleReply: async ({ api, event, config }) => {
     const { threadID, body, messageReply, senderID } = event || {};
+    let shouldClearSession = false;
     try {
       if (!messageReply) return;
 
@@ -573,17 +597,20 @@ module.exports = {
       if (String(messageReply.senderID) !== String(api.getCurrentUserID())) return;
       if (String(messageReply.messageID) !== String(session.messageID)) return;
 
+      if (String(senderID) !== String(session.requester)) {
+        return api.sendMessage("⚠️ Chỉ người đã yêu cầu tìm nhạc mới được chọn bài.", threadID);
+      }
+
       const pick = parseInt((body || "").trim(), 10);
       if (!Number.isInteger(pick) || pick < 1 || pick > session.results.length) {
         return api.sendMessage("❌ Vui lòng reply 1 số hợp lệ từ 1-5.", threadID);
       }
 
-      if (String(senderID) !== String(session.requester)) {
-        return api.sendMessage("⚠️ Chỉ người đã yêu cầu tìm nhạc mới được chọn bài.", threadID);
-      }
-
       const chosen = session.results[pick - 1];
       if (!chosen || !chosen.url) return api.sendMessage("❌ Bài hát đã chọn không hợp lệ.", threadID);
+
+      shouldClearSession = true;
+      delete global.musicSearchSessions[threadID];
 
       try {
         if (session.messageID) await api.unsendMessage(session.messageID);
@@ -610,9 +637,9 @@ module.exports = {
         api.sendMessage(`❌ Lỗi: ${err.message || "Không thể tải bài hát"}`, threadID);
       }
     } finally {
-      try {
-        if (threadID) delete global.musicSearchSessions[threadID];
-      } catch (_) {}
+      if (shouldClearSession && threadID && global.musicSearchSessions) {
+        try { delete global.musicSearchSessions[threadID]; } catch (_) {}
+      }
     }
   },
 };

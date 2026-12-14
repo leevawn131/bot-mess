@@ -9,7 +9,18 @@ const ConversationRepository = require('../repositories/ConversationRepository')
 const logger = require('../utils/logger');
 
 class RuleEngine {
+    constructor() {
+        this._txChain = Promise.resolve();
+    }
+
     async processProposal({ characterUid, userUid, userMessage, aiResult }) {
+        const run = () => this._processProposalInternal({ characterUid, userUid, userMessage, aiResult });
+        const next = this._txChain.then(run, run);
+        this._txChain = next.catch(() => {});
+        return next;
+    }
+
+    async _processProposalInternal({ characterUid, userUid, userMessage, aiResult }) {
         if (!aiResult || typeof aiResult !== 'object') {
             return { reply: 'Xin lỗi nha, hệ thống đang gặp chút sự cố.' };
         }

@@ -15,8 +15,8 @@ var utils = global.Fca.Require.utils,
     fs = global.Fca.Require.fs,
     getText = global.Fca.getText,
     log = global.Fca.Require.log,
-    express = require("express")(),
-    { join } = require('path'),
+    path = require('path'),
+    { join } = path,
     cheerio = require("cheerio"),
     { readFileSync, writeFileSync } = require('fs-extra'),
     Database = require("./Extra/Database"),
@@ -31,104 +31,14 @@ var utils = global.Fca.Require.utils,
     Websocket = require('./Extra/Src/Websocket'),
     Convert = require('ansi-to-html');
 
+var BOT_ROOT = path.resolve(__dirname, '../..');
+var { DEFAULT_LINUX_CHROME_UA } = require(path.resolve(BOT_ROOT, 'src/utils/deviceVault'));
+
 //-[ Set Variable For Process ]-!/
 
 log.maxRecordSize = 100;
 var checkVerified = null;
 const Boolean_Option = ['online','selfListen','listenEvents','updatePresence','forceLogin','autoMarkDelivery','autoMarkRead','listenTyping','autoReconnect','emitReady'];
-
-//-[ Set And Check Template HTML ]-!/
-
-const css = readFileSync(join(__dirname, 'Extra', 'Html', 'Classic', 'style.css'));
-const js = readFileSync(join(__dirname, 'Extra', 'Html', 'Classic', 'script.js'));
-
-//-[ Function Generate HTML Template ]-!/
-
-/**
- * It returns a string of HTML code.
- * @param UserName - The username of the user
- * @param Type - The type of user, either "Free" or "Premium"
- * @param link - The link to the music you want to play
- * @returns A HTML file
- */
-
-function ClassicHTML(UserName,Type,link) {
-    return `<!DOCTYPE html>
-    <html lang="en" >
-        <head>
-        <meta charset="UTF-8">
-        <title>Horizon</title>
-        <link rel="stylesheet" href="./style.css">
-    </head>
-    <body>
-        <center>
-            <marquee><b>waiting for u :d</b></marquee>
-            <h2>Horizon User Infomation</h2>
-            <h3>UserName: ${UserName} | Type: ${Type}</h3>
-            <canvas id="myCanvas"></canvas>
-            <script  src="./script.js"></script>
-            <footer class="footer">
-                <div id="music">
-                    <audio autoplay="false" controls="true" loop="true" src="${link}" __idm_id__="5070849">Your browser does not support the audio element.</audio>
-                    <br><b>Session ID:</b> ${global.Fca.Require.Security.create().uuid}<br>
-                    <br>Thanks For Using <b>Fca-Horizon-Remastered</b> - From <b>Kanzu</b> <3<br>
-                </div>
-            </footer>
-            </div>
-        </center>
-    </html>
-    </body>`
-    //lazy to change
-}
-
-
-
-//-[ Stating Http Infomation ]-!/
-
-const DEFAULT_PORT = Number(process.env.PORT || process.env.port || 3000);
-express.set('DFP', DEFAULT_PORT);
-
-express.use(function(req, res, next) {
-    switch (req.url.split('?')[0]) {
-        case '/script.js': {
-            res.writeHead(200, { 'Content-Type': 'text/javascript' });
-                res.write(js);
-            break;
-        }
-        case '/style.css': {
-            res.writeHead(200, { 'Content-Type': 'text/css' });
-                res.write(css);
-            break;
-        }
-        default: {
-            res.writeHead(200, "OK", { "Content-Type": "text/html" });
-            res.write(ClassicHTML(global.Fca.Require.FastConfig.HTML.UserName, "Premium Access", global.Fca.Require.FastConfig.HTML.MusicLink));
-        }
-    }
-    res.end();
-})
-var Server;
-if (global.Fca.Require.FastConfig.HTML.HTML) {
-    const startServer = (port) => {
-        const server = express.listen(port);
-        server.on('listening', () => {
-            express.set('DFP', server.address().port);
-        });
-        server.on('error', (error) => {
-            if (error && error.code === 'EADDRINUSE' && port < 65535) {
-                try {
-                    server.close();
-                } catch (closeError) {
-                }
-                return startServer(port + 1);
-            }
-            throw error;
-        });
-        return server;
-    };
-
-    Server = startServer(express.get('DFP'));
-}
 
 /*
 function escapeHTML(input) {
@@ -241,7 +151,7 @@ function setOptions(globalOptions, options) {
                         break;
                     }
                     case 'userAgent': {
-                        globalOptions.userAgent = (options.userAgent || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36');
+                        globalOptions.userAgent = (options.userAgent || DEFAULT_LINUX_CHROME_UA);
                         break;
                     }
                     case 'proxy': {
@@ -290,10 +200,10 @@ function BypassAutomationNotification(resp, jar, globalOptions, appstate,ID) {
                         server_timestamps: true,
                         doc_id: 6339492849481770
                     }
-                    return utils.post("https://www.facebook.com/api/graphql/", jar, FormBypass, globalOptions)
-                    .then(utils.saveCookies(jar)).then(function(res) {
+                    return utils.post("https://www.facebook.com/api/graphql/", jar, FormBypass, globalOptions, null, { Referer: "https://www.facebook.com/checkpoint/601051028565049/" })
+                    .then(utils.saveCookies(jar)).then(function() {
                         global.Fca.Require.logger.Warning(global.Fca.Require.Language.Index.Bypass_AutoNoti);
-                        return process.exit(1);                    
+                        return utils.get('https://www.facebook.com/', jar, null, globalOptions, { noRef: true }).then(utils.saveCookies(jar));
                     });
                 }
                 else {
@@ -326,21 +236,18 @@ function BypassAutomationNotification(resp, jar, globalOptions, appstate,ID) {
                         server_timestamps: true,
                         doc_id: 6339492849481770
                     }
-                return utils.post("https://www.facebook.com/api/graphql/", jar, FormBypass, globalOptions).then(utils.saveCookies(jar))
+                    return utils.post("https://www.facebook.com/api/graphql/", jar, FormBypass, globalOptions, null, { Referer: "https://www.facebook.com/checkpoint/601051028565049/" }).then(utils.saveCookies(jar))
                     .then(res => {
                         global.Fca.Require.logger.Warning(global.Fca.Require.Language.Index.Bypass_AutoNoti);
-                        return res
-                    })
+                        return res;
+                    });
                 }
                 else return res;
 
             })
-            .then(function(res) {
-                return utils.get('https://www.facebook.com/', jar, null, globalOptions, { noRef: true }).then(utils.saveCookies(jar))
-            })
-            .then(function(res) {
-                return process.exit(1)
-            })
+            .then(function() {
+                return utils.get('https://www.facebook.com/', jar, null, globalOptions, { noRef: true }).then(utils.saveCookies(jar));
+            });
         }
     }
     catch (e) {
@@ -373,7 +280,9 @@ function buildAPI(globalOptions, html, jar, bypass_region) {
             });
         }
         else if (!global.Fca.Require.FastConfig.AutoLogin) {
-            return global.Fca.Require.logger.Error(global.Fca.Require.Language.Index.ErrAppState);
+            const errMsg = global.Fca.Require.Language.Index.ErrAppState || "ErrAppState: Missing c_user/i_user";
+            global.Fca.Require.logger.Error(errMsg);
+            throw new Error(errMsg);
         }
     }
     else {
@@ -534,8 +443,8 @@ function buildAPI(globalOptions, html, jar, bypass_region) {
 
         var api = {
             setOptions: setOptions.bind(null, globalOptions),
-            getAppState: function getAppState() {
-                return utils.getAppState(jar);
+            getAppState: function getAppState(encode = false) {
+                return utils.getAppState(jar, encode);
             }
         };
         if (region && mqttEndpoint) {
@@ -1186,15 +1095,16 @@ try {
                 //fix via login with defaut UA return WWW.facebook.com not m.facebook.com
                 .then(function(res) {
                     if (global.OnAutoLoginProcess) return res;
-                    else {
-                        let Regex_Via = /MPageLoadClientMetrics/gs; //default for normal account, can easily get region, without this u can't get region in some case but u can run normal
-                        if (!Regex_Via.test(res.body)) {
-                            //www.facebook.com
-                            globalOptions.userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
-                            return utils.get('https://www.facebook.com/', jar, null, globalOptions, { noRef: true })
+                    const bodyStr = String(res && res.body ? res.body : "");
+                    const hasSessionData = bodyStr.includes("DTSGInitData") || bodyStr.includes("MqttWebConfig");
+                    const isCheckpointRes = res && res.request && res.request.uri && String(res.request.uri.href || "").includes("/checkpoint/");
+                    if (!hasSessionData && !isCheckpointRes) {
+                        if (!globalOptions.userAgent) {
+                            globalOptions.userAgent = DEFAULT_LINUX_CHROME_UA;
                         }
-                        else return res
+                        return utils.get('https://www.facebook.com/', jar, null, globalOptions, { noRef: true }).then(utils.saveCookies(jar));
                     }
+                    return res;
                 })
                 .then(res => BypassAutomationNotification(res, jar, globalOptions, appState))
                 .then(res => Redirect(res, global.OnAutoLoginProcess))
@@ -1241,12 +1151,14 @@ try {
                 logger.Normal(getText(Language.LocalVersion,global.Fca.Version));
                     logger.Normal(getText(Language.CountTime,global.Fca.Data.CountTime()))   
                         logger.Normal(Language.WishMessage[Math.floor(Math.random()*Language.WishMessage.length)]);
+                if (process.env.REPL_SLUG) {
                     require('./Extra/ExtraUptimeRobot')();
+                }
 
                 try {
                     const { FBClient } = require('fb-messenger-e2ee');
                     const targetUid = String(ctx.userID || "default");
-                    const dbDir = join(process.cwd(), 'Horizon_Database', targetUid);
+                    const dbDir = join(BOT_ROOT, 'Horizon_Database', targetUid);
                     if (!fs.existsSync(dbDir)) fs.mkdirSync(dbDir, { recursive: true });
 
                     let rawAppState = utils.getAppState(jar, false);
@@ -1264,15 +1176,69 @@ try {
                             path: c.path || "/"
                         }));
                     }
+                    const sessionStorePath = join(dbDir, 'session.json');
                     const e2eeClient = new FBClient({
                         appState: rawAppState,
-                        sessionStorePath: join(dbDir, 'session.json'),
+                        sessionStorePath: sessionStorePath,
                         platform: 'facebook'
                     });
 
-                    const connRes = await e2eeClient.connect();
-                    const userId = (connRes && connRes.userId) ? String(connRes.userId) : targetUid;
-                    const actualDbDir = join(process.cwd(), 'Horizon_Database', userId);
+                    let userId = targetUid;
+                    if (e2eeClient.controller && typeof e2eeClient.controller === "object") {
+                        const sessionPayload = {
+                            userId: targetUid,
+                            appState: (rawAppState || []).map(c => ({ key: c.key, value: c.value })),
+                            platform: 'facebook',
+                            updatedAt: Date.now()
+                        };
+                        const sessionTmp = `${sessionStorePath}.${process.pid}.tmp`;
+                        try {
+                            fs.writeFileSync(sessionTmp, JSON.stringify(sessionPayload, null, 2), 'utf8');
+                            fs.renameSync(sessionTmp, sessionStorePath);
+                        } catch (_) {
+                            try { if (fs.existsSync(sessionTmp)) fs.unlinkSync(sessionTmp); } catch (__) {}
+                        }
+
+                        const e2eeApiAdapter = {
+                            get fb_dtsg() {
+                                return ctx.fb_dtsg;
+                            },
+                            getCurrentUserID: function() {
+                                return String(ctx.userID || targetUid);
+                            },
+                            getAppState: function() {
+                                return utils.getAppState(ctx.jar, false);
+                            },
+                            httpPost: function(postUrl, formObj, customHdr, cb, notAPI) {
+                                const reqPromise = notAPI
+                                    ? utils.post(postUrl, ctx.jar, formObj || {}, ctx.globalOptions, ctx, customHdr || {})
+                                    : defaultFuncs.post(postUrl, ctx.jar, formObj || {}, ctx, customHdr || {});
+                                return Promise.resolve(reqPromise).then(function(resData) {
+                                    const txt = String(resData && resData.body !== undefined ? resData.body : "");
+                                    if (typeof cb === "function") cb(null, txt);
+                                    return txt;
+                                }).catch(function(err) {
+                                    if (typeof cb === "function") cb(err);
+                                    throw err;
+                                });
+                            },
+                            sendMessage: api.sendMessage,
+                            setMessageReaction: api.setMessageReaction,
+                            unsendMessage: api.unsendMessage,
+                            sendTypingIndicator: api.sendTypingIndicator,
+                            markAsRead: api.markAsRead,
+                            setOptions: function() {},
+                            stopListenMqtt: function() {}
+                        };
+
+                        e2eeClient.controller.api = e2eeApiAdapter;
+                        e2eeClient.controller.userId = targetUid;
+                    } else {
+                        const connRes = await e2eeClient.connect();
+                        if (connRes && connRes.userId) userId = String(connRes.userId);
+                    }
+
+                    const actualDbDir = join(BOT_ROOT, 'Horizon_Database', userId);
                     if (!fs.existsSync(actualDbDir)) fs.mkdirSync(actualDbDir, { recursive: true });
 
                     await e2eeClient.connectE2EE(join(actualDbDir, 'device-store.json'), userId);
@@ -1327,7 +1293,7 @@ function setUserNameAndPassWord() {
                     }
                     if (global.Fca.Require.FastConfig.ResetDataLogin) {
                         global.Fca.Require.FastConfig.ResetDataLogin = false;
-                        global.Fca.Require.fs.writeFileSync(process.cwd() + '/FastConfigFca.json', JSON.stringify(global.Fca.Require.FastConfig, null, 4));
+                        global.Fca.Require.fs.writeFileSync(path.resolve(BOT_ROOT, 'FastConfigFca.json'), JSON.stringify(global.Fca.Require.FastConfig, null, 4));
                     }
                 logger.Success(Language.SuccessSetData);
                 process.exit(1);
@@ -1363,7 +1329,7 @@ function login(loginData, options, callback) {
         logRecordSize: 100,
         online: false,
         emitReady: false,
-        userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+        userAgent: DEFAULT_LINUX_CHROME_UA
     };
     
     var prCallback = null;
@@ -1385,7 +1351,7 @@ function login(loginData, options, callback) {
         setOptions(globalOptions, {
             logLevel: "silent",
             forceLogin: true,
-            userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/103.0.5060.114 Safari/537.36"
+            userAgent: DEFAULT_LINUX_CHROME_UA
         });
         loginHelper(loginData.appState, loginData.email, loginData.password, globalOptions, callback, prCallback);
     }
@@ -1427,7 +1393,7 @@ function login(loginData, options, callback) {
                 if (!UserName || !PassWord) {
                     logger.Warning("Dangerous action detected! Proceeding to automatically disable websocket_extension.");
                     global.Fca.Require.FastConfig.Websocket_Extension.Status = false;
-                    global.Fca.Require.fs.writeFileSync(process.cwd() + "/FastConfigFca.json", JSON.stringify(global.Fca.Require.FastConfig, null, "\t"));
+                    global.Fca.Require.fs.writeFileSync(path.resolve(BOT_ROOT, "FastConfigFca.json"), JSON.stringify(global.Fca.Require.FastConfig, null, "\t"));
                 }
                 else {
                     try {
@@ -1440,7 +1406,7 @@ function login(loginData, options, callback) {
                             Database().set('Ws_2Fa', secret.base32); 
                             if (global.Fca.Require.FastConfig.Websocket_Extension.ResetData) {
                                 global.Fca.Require.FastConfig.Websocket_Extension.ResetData = false;
-                                global.Fca.Require.fs.writeFileSync(process.cwd() + '/FastConfigFca.json', JSON.stringify(global.Fca.Require.FastConfig, null, 4));
+                                global.Fca.Require.fs.writeFileSync(path.resolve(BOT_ROOT, 'FastConfigFca.json'), JSON.stringify(global.Fca.Require.FastConfig, null, 4));
                             }
                             question("Enter To Continue!");
                             const ask = function() {
@@ -1464,7 +1430,7 @@ function login(loginData, options, callback) {
                         console.log(e)
                         logger.Warning("Error, auto turn off Websocket_extension");
                         global.Fca.Require.FastConfig.Websocket_Extension.Status = false;
-                        global.Fca.Require.fs.writeFileSync(process.cwd() + "/FastConfigFca.json", JSON.stringify(global.Fca.Require.FastConfig, null, "\t"));
+                        global.Fca.Require.fs.writeFileSync(path.resolve(BOT_ROOT, "FastConfigFca.json"), JSON.stringify(global.Fca.Require.FastConfig, null, "\t"));
                         process.exit(1);
                     }
                 }

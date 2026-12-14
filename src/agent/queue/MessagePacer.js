@@ -132,6 +132,7 @@ class MessagePacer {
 
     // 3. Nếu vẫn vượt quá ngưỡng an toàn sau khi dọn, từ chối để tránh tràn RAM
     if (this.queue.length >= this.maxQueueSize) {
+      this._stopTypingForThread(tid, api);
       logger.warn(`⚠️ [MessagePacer] Hàng đợi outbound quá tải (${this.queue.length}/${this.maxQueueSize}). Từ chối tin nhắn mới thread=${tid}`);
       const dropErr = new Error('Hàng đợi tin nhắn đang quá tải. Vui lòng thử lại sau.');
       if (typeof callback === 'function') {
@@ -159,12 +160,15 @@ class MessagePacer {
         resolve,
         reject,
         callback: (err, res) => {
-          if (hasCallback) {
-            if (err && typeof handleAccountBlocked === 'function' && handleAccountBlocked(err)) return;
-            callback(err, res);
+          const wasBlocked = Boolean(err && typeof handleAccountBlocked === 'function' && handleAccountBlocked(err));
+          if (hasCallback && !wasBlocked) {
+            try {
+              callback(err, res);
+            } catch (cbErr) {
+              logger.error('❌ [MessagePacer] Lỗi callback người dùng:', cbErr);
+            }
           }
           if (err) {
-            if (typeof handleAccountBlocked === 'function' && handleAccountBlocked(err)) return reject(err);
             reject(err);
           } else {
             resolve(res || {});
@@ -185,6 +189,19 @@ class MessagePacer {
     return promise;
   }
 
+  _stopTypingForThread(threadID, api) {
+    if (!threadID) return;
+    try {
+      const stopFn = this.activeTypingIndicators.get(threadID);
+      if (typeof stopFn === 'function') {
+        stopFn();
+        this.activeTypingIndicators.delete(threadID);
+      } else if (api && typeof api.sendTypingIndicator === 'function') {
+        api.sendTypingIndicator(threadID, false);
+      }
+    } catch (_) {}
+  }
+
   /**
    * Loại bỏ các tin nhắn chờ quá lâu (> maxAgeMs) khi hệ thống bị quá tải
    */
@@ -194,6 +211,7 @@ class MessagePacer {
     for (const task of this.queue) {
       if (now - task.enqueuedAt > this.maxAgeMs) {
         logger.warn(`⚠️ [MessagePacer] Hủy tin nhắn cũ ${task.id} (chờ > ${this.maxAgeMs}ms) để giảm tải`);
+        this._stopTypingForThread(task.threadID, task.api);
         task.callback(new Error('Tin nhắn bị hủy do chờ quá lâu trong hàng đợi gửi tin'));
       } else {
         freshQueue.push(task);
@@ -230,6 +248,7 @@ class MessagePacer {
     // 1. Kiểm tra nếu task đã quá cũ
     const now = Date.now();
     if (now - task.enqueuedAt > this.maxAgeMs) {
+      this._stopTypingForThread(task.threadID, task.api);
       task.callback(new Error('Tin nhắn bị hủy do quá thời gian chờ'));
       this.isProcessing = false;
       return this._scheduleNext();

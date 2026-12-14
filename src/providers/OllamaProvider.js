@@ -4,7 +4,7 @@ const axios = require('axios');
 class OllamaProvider extends BaseProvider {
     constructor() {
         super('Ollama');
-        this.host = process.env.AI_OLLAMA_HOST || 'http://127.0.0.1:11434';
+        this.host = process.env.AI_OLLAMA_HOST || process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
         this.defaultModel = process.env.AI_OLLAMA_MODEL || 'llama3:latest';
     }
 
@@ -14,7 +14,10 @@ class OllamaProvider extends BaseProvider {
         const startTime = Date.now();
 
         const messages = Array.isArray(prompt)
-            ? prompt
+            ? prompt.map(m => ({
+                role: m.role === 'tool' ? 'user' : m.role,
+                content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '')
+            }))
             : [{ role: 'user', content: prompt }];
 
         const response = await axios.post(
@@ -23,6 +26,10 @@ class OllamaProvider extends BaseProvider {
                 model,
                 messages,
                 stream: false,
+                options: {
+                    temperature: options.temperature ?? 0.7,
+                    num_predict: options.maxTokens || 800
+                },
                 format: options.jsonMode ? 'json' : undefined
             },
             {
@@ -35,6 +42,7 @@ class OllamaProvider extends BaseProvider {
 
         return {
             text: choice,
+            toolCalls: [],
             promptTokens: response.data?.prompt_eval_count || 0,
             completionTokens: response.data?.eval_count || 0,
             latencyMs,

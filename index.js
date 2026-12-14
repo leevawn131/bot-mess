@@ -9,9 +9,29 @@ process.on('unhandledRejection', (reason, promise) => {
   const detail = reason instanceof Error ? `${reason.stack || reason.message}` : String(reason);
   console.error('[⚠️] Unhandled Promise Rejection caught:', detail);
 });
+if (!isMainThread) {
+  let workerCrashExiting = false;
+  process.on('uncaughtException', (err) => {
+    const detail = err instanceof Error ? `${err.stack || err.message}` : String(err);
+    const cId = workerData?.clusterId || '?';
+    console.error(`[WORKER CỤM ${cId}] ❌ Uncaught Exception:`, detail);
+    if (workerCrashExiting) return;
+    workerCrashExiting = true;
+    if (typeof global.flushStatsToDisk === "function") {
+      try {
+        global.flushStatsToDisk();
+      } catch (_) {}
+    }
+    process.exit(1);
+  });
+}
 const fs = require("fs");
 const path = require("path");
-const login = require("./includes/f");
+const { installFcaRuntimeGuard } = require(path.resolve(__dirname, "./src/utils/fcaRuntimeGuard"));
+installFcaRuntimeGuard();
+const login = require(path.resolve(__dirname, "./includes/f"));
+const deviceVault = require(path.resolve(__dirname, "./src/utils/deviceVault"));
+const fbHttpSessionEngine = require(path.resolve(__dirname, "./src/utils/fbHttpSessionEngine"));
 
 // Helper yêu cầu Master khởi động lại RIÊNG luồng con của Cụm này (không ảnh hưởng các Cụm khác)
 const requestWorkerRestart = (reason) => {
@@ -35,6 +55,7 @@ const requestWorkerRestart = (reason) => {
 };
 
 // Hook bắt lỗi Appstate / Cookie / Blocked từ FCA Logger để tự động cào lại cookie khi cookie die
+const fcaFailureInFlight = new Set();
 if (global.Fca && global.Fca.Require && global.Fca.Require.logger) {
   const origLoggerError = global.Fca.Require.logger.Error;
   const origLoggerWarning = global.Fca.Require.logger.Warning;
@@ -46,15 +67,17 @@ if (global.Fca && global.Fca.Require && global.Fca.Require.logger) {
 
     if (isFatal) {
       const activeProf = global.current_logging_profile || (!isMainThread && workerData && workerData.profileName ? workerData.profileName : 'Default');
-      console.warn(`[🚨 CẢNH BÁO FCA] Cookie của Profile "${activeProf}" bị lỗi / checkpoint / block! Tự động xóa appstate và khởi chạy Trình duyệt lấy lại cookie mới...`);
-      
-      const brokenAppstatePath = path.join(__dirname, 'runtime', 'appstates', `appstate_${activeProf}.json`);
-      try {
-        if (fs.existsSync(brokenAppstatePath)) fs.unlinkSync(brokenAppstatePath);
-      } catch (e) {}
+      if (fcaFailureInFlight.has(activeProf)) return;
+      fcaFailureInFlight.add(activeProf);
+      console.warn(`[🚨 CẢNH BÁO FCA] Cookie của Profile "${activeProf}" bị lỗi / checkpoint / block! Đang kiểm tra & làm mới qua tầng HTTP/TLS nhẹ...`);
 
-      runAutoExtractor(activeProf).catch(() => {});
-      requestWorkerRestart(`tự động lấy lại cookie sau lỗi FCA cho ${activeProf}`);
+      recoverOrRefreshProfileSession(activeProf, `FCA logger failure: ${msg.slice(0, 120)}`, { rotateOnFailure: true })
+        .catch(() => {
+          requestWorkerRestart(`khôi phục sau lỗi FCA cho ${activeProf}`);
+        })
+        .finally(() => {
+          fcaFailureInFlight.delete(activeProf);
+        });
     }
   };
 
@@ -73,15 +96,15 @@ if (global.Fca && global.Fca.Require && global.Fca.Require.logger) {
 const {
   checkPermission,
   getGroupMode,
-} = require("./modules/utils/checkPermission");
-const { startModeScheduler } = require("./modules/utils/modeScheduler");
+} = require(path.resolve(__dirname, "./modules/utils/checkPermission"));
+const { startModeScheduler } = require(path.resolve(__dirname, "./modules/utils/modeScheduler"));
 const {
   runAiConversation,
   normalizeText,
-} = require("./modules/utils/aiAssistant");
+} = require(path.resolve(__dirname, "./modules/utils/aiAssistant"));
 const {
   ensureMentionsFromHistory: ensureMentionsResolved,
-} = require("./modules/utils/mentionResolver");
+} = require(path.resolve(__dirname, "./modules/utils/mentionResolver"));
 const {
   getThreadInfoCached,
   clearThreadInfoCache,
@@ -91,18 +114,27 @@ const {
   syncThreadParticipantRealtime,
   syncThreadImageRealtime,
   syncThreadThemeRealtime,
-} = require("./modules/utils/threadInfo");
-const accountProfilesManager = require("./src/managers/accountProfilesManager");
-const clusterGroupTracker = require("./src/managers/clusterGroupTracker");
-const { execute } = require("./modules/utils/database");
-// Tạm tắt console.error khi gọi getThreadHistory để ws3-fca không spam log
+} = require(path.resolve(__dirname, "./modules/utils/threadInfo"));
+const accountProfilesManager = require(path.resolve(__dirname, "./src/managers/accountProfilesManager"));
+const clusterGroupTracker = require(path.resolve(__dirname, "./src/managers/clusterGroupTracker"));
+const { execute } = require(path.resolve(__dirname, "./modules/utils/database"));
+// Tạm tắt console.error khi gọi getThreadHistory để ws3-fca không spam log (dùng ref-counter an toàn đa bất đồng bộ)
+let _quietDepth = 0;
+let _realConsoleError = null;
 async function _quietGetThreadHistory(api, threadID, limit) {
-  const _origErr = console.error;
-  console.error = () => { };
+  if (_quietDepth === 0) {
+    _realConsoleError = console.error;
+    console.error = () => { };
+  }
+  _quietDepth++;
   try {
     return await api.getThreadHistory(threadID, limit);
   } finally {
-    console.error = _origErr;
+    _quietDepth = Math.max(0, _quietDepth - 1);
+    if (_quietDepth === 0 && _realConsoleError) {
+      console.error = _realConsoleError;
+      _realConsoleError = null;
+    }
   }
 }
 
@@ -122,13 +154,13 @@ const MONTHLY_TOP_STATE_PATH = path.join(
 // 1. LOAD CONFIG
 let config;
 try {
-  config = require("./config.json");
+  config = require(path.resolve(__dirname, "./config.json"));
 } catch {
   config = { prefix: "!", adminIDs: [] };
 }
 
 // Add database config
-const { getDatabaseConfig } = require("./modules/utils/envConfig");
+const { getDatabaseConfig } = require(path.resolve(__dirname, "./modules/utils/envConfig"));
 config.database = {
   ...getDatabaseConfig(),
   name: getDatabaseConfig().database, // Add 'name' field for compatibility
@@ -146,21 +178,32 @@ if (!global.data.threadData) global.data.threadData = new Map();
 
 // 🧹 TTL Eviction Cleaner: Quét và dọn dẹp context reply/reaction quá hạn (TTL = 10 phút) định kỳ mỗi 5 phút để chống rò rỉ RAM
 const HANDLE_CONTEXT_TTL_MS = 10 * 60 * 1000;
-setInterval(() => {
+const _handleCleanerTimer = setInterval(() => {
   const now = Date.now();
   if (Array.isArray(global.client.handleReply)) {
     global.client.handleReply = global.client.handleReply.filter((item) => {
-      const createdAt = item.createdAt || item.timestamp || (item.time ? new Date(item.time).getTime() : 0);
-      return !createdAt || (now - createdAt < HANDLE_CONTEXT_TTL_MS);
+      if (!item || typeof item !== "object") return false;
+      let createdAt = item.createdAt || item.timestamp || (item.time ? new Date(item.time).getTime() : 0) || item._seenAt;
+      if (!createdAt) {
+        item._seenAt = now;
+        return true;
+      }
+      return (now - createdAt) < HANDLE_CONTEXT_TTL_MS;
     });
   }
   if (Array.isArray(global.client.handleReaction)) {
     global.client.handleReaction = global.client.handleReaction.filter((item) => {
-      const createdAt = item.createdAt || item.timestamp || 0;
-      return !createdAt || (now - createdAt < HANDLE_CONTEXT_TTL_MS);
+      if (!item || typeof item !== "object") return false;
+      let createdAt = item.createdAt || item.timestamp || item._seenAt;
+      if (!createdAt) {
+        item._seenAt = now;
+        return true;
+      }
+      return (now - createdAt) < HANDLE_CONTEXT_TTL_MS;
     });
   }
 }, 5 * 60 * 1000);
+if (typeof _handleCleanerTimer.unref === "function") _handleCleanerTimer.unref();
 
 // 2. LOAD APPSTATE
 const APPSTATE_PATH = path.join(__dirname, "runtime", "appstate.json");
@@ -202,16 +245,16 @@ async function acquireExtractorLock(lockDir, profileName) {
   }
 }
 
-// Trả về Promise<boolean>. Dùng spawn ASYNC để event loop worker (heartbeat, cron, MQTT) vẫn chạy.
+// Trả về Promise<boolean>. Dùng spawn ASYNC với --http-only (Zero-Browser) để bảo vệ RAM/CPU VPS.
 const runAutoExtractor = async (profileName = "") => {
-  const lockDir = path.join(__dirname, "runtime", "extractor.lock");
+  const lockDir = path.resolve(__dirname, "runtime", "extractor.lock");
   const gotLock = await acquireExtractorLock(lockDir, profileName);
 
   try {
-    console.log(`🔄 Tự động lấy appstate mới bằng Google Chrome cho Profile: ${profileName || "Tất cả"}...`);
-    const args = [path.join(__dirname, "export-appstate.js")];
+    console.log(`🔄 Đang làm mới AppState qua tầng HTTP/TLS nhẹ (--http-only) cho Profile: ${profileName || "Tất cả"}...`);
+    const args = [path.resolve(__dirname, "export-appstate.js")];
     if (profileName) args.push(profileName);
-    args.push("--no-restart");
+    args.push("--http-only", "--no-restart");
 
     await new Promise((resolve) => {
       const { spawn } = require("child_process");
@@ -225,7 +268,7 @@ const runAutoExtractor = async (profileName = "") => {
 
     let checkPath = null;
     if (profileName) {
-      checkPath = path.join(__dirname, "runtime", "appstates", `appstate_${profileName}.json`);
+      checkPath = path.resolve(__dirname, "runtime", "appstates", `appstate_${profileName}.json`);
     } else {
       checkPath = fs.existsSync(APPSTATE_PATH) ? APPSTATE_PATH : LEGACY_APPSTATE_PATH;
     }
@@ -235,7 +278,7 @@ const runAutoExtractor = async (profileName = "") => {
         try {
           const parsed = JSON.parse(content);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            const lastCheckPath = path.join(__dirname, "cache", "top_reports_last_check.json");
+            const lastCheckPath = path.resolve(__dirname, "cache", "top_reports_last_check.json");
             if (fs.existsSync(lastCheckPath)) fs.unlinkSync(lastCheckPath);
             return true;
           }
@@ -243,11 +286,114 @@ const runAutoExtractor = async (profileName = "") => {
       }
     }
   } catch (e) {
-    console.error("❌ Lỗi khi chạy script lấy cookie Chrome:", e.message);
+    console.error("❌ Lỗi khi chạy script làm mới AppState (--http-only):", e.message);
   } finally {
     if (gotLock) { try { fs.rmdirSync(lockDir); } catch (e) {} }
   }
   return false;
+};
+
+const sessionRecoveryInFlight = new Set();
+
+function writeProfileAppstateAtomic(profileName, appStateArray) {
+  const targetPath = path.resolve(__dirname, "runtime", "appstates", `appstate_${profileName}.json`);
+  const dir = path.dirname(targetPath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${targetPath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(appStateArray, null, 2), "utf8");
+  fs.renameSync(tmpPath, targetPath);
+}
+
+/**
+ * Bảo toàn cookie thiết bị (`datr`/`sb`) trước khi kiểm tra phiên qua HTTP/2 + Chrome TLS.
+ * Chỉ xóa `appstate` và gọi `--http-only` extractor khi phiên thực sự hết hạn.
+ */
+const recoverOrRefreshProfileSession = async (profileName, reason = "lỗi phiên", options = {}) => {
+  const targetProfile = String(profileName || "").trim() || "Default";
+  if (sessionRecoveryInFlight.has(targetProfile)) {
+    return false;
+  }
+  sessionRecoveryInFlight.add(targetProfile);
+
+  const rotateOnFailure = options.rotateOnFailure !== false;
+  const profileAppstatePath = path.resolve(__dirname, "runtime", "appstates", `appstate_${targetProfile}.json`);
+
+  try {
+    // Bước 1: Bảo tồn ngay datr/sb từ appstate hiện tại vào deviceVault trước khi probe hoặc xóa
+    if (fs.existsSync(profileAppstatePath)) {
+      try {
+        const existingParsed = JSON.parse(fs.readFileSync(profileAppstatePath, "utf8"));
+        if (Array.isArray(existingParsed) && existingParsed.length > 0 && typeof existingParsed[0] === "object") {
+          deviceVault.harvestDeviceCookies(targetProfile, existingParsed, {
+            userAgent: config.fca?.userAgent || deviceVault.getProfileFingerprint(targetProfile).userAgent,
+          });
+        }
+      } catch (_) {}
+    }
+
+    // Bước 2: Probe & làm mới nhẹ qua HTTP/2 + Chrome TLS (~12MB RAM)
+    const probe = await fbHttpSessionEngine.probeAndRefreshAppState(targetProfile);
+
+    if (probe.ok && Array.isArray(probe.appState) && probe.appState.length > 0) {
+      writeProfileAppstateAtomic(targetProfile, probe.appState);
+      console.log(`[✅ TẦNG 1] AppState của "${targetProfile}" vẫn sống & đã được làm mới qua HTTP/TLS (${reason}). Không cần mở trình duyệt!`);
+      requestWorkerRestart(`làm mới AppState qua HTTP/TLS cho ${targetProfile}`);
+      return true;
+    }
+
+    if (probe.status === "network_error") {
+      console.warn(`[⚠️ MẠNG] Lỗi mạng khi kiểm tra "${targetProfile}" (${probe.error || reason}). Giữ nguyên AppState & thử kết nối lại.`);
+      requestWorkerRestart(`kết nối lại sau lỗi mạng cho ${targetProfile}`);
+      return false;
+    }
+
+    // Nếu thực sự bị checkpoint hoặc captcha -> Xóa appstate hỏng (datr/sb đã lưu ở Bước 1) & xoay ca ngay
+    if (probe.status === "checkpoint" || probe.status === "captcha") {
+      try {
+        if (fs.existsSync(profileAppstatePath)) fs.unlinkSync(profileAppstatePath);
+      } catch (_) {}
+      console.warn(`[🛑 ${probe.status.toUpperCase()}] Profile "${targetProfile}" bị dính ${probe.status} (${probe.url || ""}). Dừng thử lại & chuyển sang xoay ca!`);
+      if (rotateOnFailure) {
+        const rotated = await handleProfileCheckpointAndRotate(targetProfile, `Phát hiện ${probe.status}: ${reason}`);
+        if (!rotated) {
+          requestWorkerRestart(`chờ khôi phục sau ${probe.status} cho ${targetProfile}`);
+        }
+      } else {
+        requestWorkerRestart(`tạm dừng sau ${probe.status} cho ${targetProfile}`);
+      }
+      return false;
+    }
+
+    // Bước 3: Session thực sự đã logout / thiếu / lỗi định dạng -> Xóa file cũ & gọi --http-only extractor (Tầng 1b + Tầng 2)
+    try {
+      if (fs.existsSync(profileAppstatePath)) {
+        fs.unlinkSync(profileAppstatePath);
+        console.log(`[🗑️] Đã xóa appstate hết hạn của "${targetProfile}" (đã bảo tồn datr/sb) để khôi phục qua tầng HTTP/TLS.`);
+      }
+    } catch (_) {}
+
+    const extracted = await runAutoExtractor(targetProfile);
+    if (extracted) {
+      requestWorkerRestart(`khôi phục AppState mới cho ${targetProfile}`);
+      return true;
+    }
+
+    if (rotateOnFailure) {
+      const rotated = await handleProfileCheckpointAndRotate(targetProfile, reason);
+      if (!rotated) {
+        requestWorkerRestart(`thử lại đăng nhập cho ${targetProfile}`);
+      }
+    } else {
+      requestWorkerRestart(`thử lại đăng nhập cho ${targetProfile}`);
+    }
+    return false;
+  } catch (err) {
+    console.error(`❌ Lỗi trong recoverOrRefreshProfileSession("${targetProfile}"):`, err.message);
+    requestWorkerRestart(`lỗi khôi phục phiên cho ${targetProfile}`);
+    return false;
+  } finally {
+    sessionRecoveryInFlight.delete(targetProfile);
+  }
 };
 
 const loadAppStateCredentials = () => {
@@ -389,7 +535,7 @@ const fcaOptions = {
   listenTyping: config.fca?.listenTyping ?? false,
   userAgent:
     config.fca?.userAgent ||
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    deviceVault.DEFAULT_LINUX_CHROME_UA,
 };
 
 if (config.fca?.bypassRegion) {
@@ -723,6 +869,11 @@ if (isMainThread) {
       }
     });
 
+    worker.on('error', (err) => {
+      const detail = err instanceof Error ? `${err.stack || err.message}` : String(err);
+      console.error(`[MASTER 🚨] Worker Cụm ${clusterId} (Profile: ${profileName}) gặp lỗi uncaught:`, detail);
+    });
+
     worker.on('exit', (code) => {
       activeClusterUids.delete(clusterId);
       workerHeartbeats.delete(clusterId);
@@ -745,14 +896,17 @@ if (isMainThread) {
     });
   }
 
-  // Khởi động các Cụm theo thứ tự giãn cách 3.5s - 5s
+  // Khởi động các Cụm theo thứ tự giãn cách 3.5s - 5s (đánh dấu pendingSpawns để checkAndRotateClusters không spawn đè tức thì)
+  const pendingSpawns = new Set();
   let spawnDelayMs = 0;
   for (const c of clusters) {
     if (c.enabled !== false && c.status !== 'paused') {
       const clusterIdToRun = c.cluster_id;
       const profileNameToRun = c.active_profile;
       const curDelay = spawnDelayMs;
+      pendingSpawns.add(clusterIdToRun);
       setTimeout(() => {
+        pendingSpawns.delete(clusterIdToRun);
         spawnWorkerForCluster(clusterIdToRun, profileNameToRun);
       }, curDelay);
       const jitter = Math.floor(Math.random() * 1500);
@@ -790,7 +944,7 @@ if (isMainThread) {
       }
 
       // 2. Nếu cụm được bật lại (enabled: true) mà chưa chạy -> Tự động khởi tạo luồng con ngay mà không cần restart
-      if (!activeWorkers[c.cluster_id] && c.active_profile) {
+      if (!activeWorkers[c.cluster_id] && !pendingSpawns.has(c.cluster_id) && c.active_profile) {
         console.log(`[MASTER 🚀] Phát hiện Cụm ${c.cluster_id} ("${c.name}") được BẬT LẠI (enabled: true). Tự động khởi tạo luồng con cho Profile "${c.active_profile}"...`);
         spawnWorkerForCluster(c.cluster_id, c.active_profile);
       }
@@ -977,12 +1131,12 @@ const attemptLogin = () => {
 
   if (missingProfilesList.length > 0) {
     const targetProfile = missingProfilesList[0];
-    console.log(`⚠️ Profile "${targetProfile}" chưa có appstate hợp lệ. Đang khởi chạy tiến trình tự động xuất cookie từ trình duyệt...`);
+    console.log(`⚠️ Profile "${targetProfile}" chưa có appstate hợp lệ. Đang khởi chạy tiến trình khôi phục nhẹ qua HTTP/TLS (--http-only)...`);
     runAutoExtractor(targetProfile).then(async (success) => {
       if (!success) {
         const rotated = await handleProfileCheckpointAndRotate(targetProfile);
         if (!rotated) {
-          scheduleLoginRetry(`đang chờ cập nhật appstate mới từ trình duyệt cho ${targetProfile}`, 15000);
+          scheduleLoginRetry(`chờ cập nhật appstate mới (chạy node export-appstate.js "${targetProfile}" --gui nếu cần đăng nhập tay) cho ${targetProfile}`, 15000);
         }
         return;
       }
@@ -1006,59 +1160,52 @@ const attemptLogin = () => {
       console.log(`[🚀] Đang tiến hành đăng nhập Profile "${cred.profileName}"...`);
       global.current_logging_profile = cred.profileName;
 
+      const profileFp = deviceVault.getProfileFingerprint(cred.profileName);
+      const profileFcaOptions = {
+        ...fcaOptions,
+        userAgent: config.fca?.userAgent || profileFp.userAgent || deviceVault.DEFAULT_LINUX_CHROME_UA,
+      };
+      deviceVault.harvestDeviceCookies(cred.profileName, cred.appState, {
+        userAgent: profileFcaOptions.userAgent,
+      });
+
       let callbackCalled = false;
-      // Watchdog 30s: đủ khoan dưỡng cho Facebook chậm phản hồi, tránh restart oan khi login đang thành công trễ
+      let watchdogTriggered = false;
+      // Watchdog 30s: đủ khoan dưỡng cho Facebook chậm phản hồi, kiểm tra lại qua tầng HTTP/TLS nhẹ thay vì xóa mù quáng
       const loginWatchdog = setTimeout(() => {
         if (!callbackCalled) {
-          console.warn(`[⏳ WATCHDOG] Đăng nhập Profile "${cred.profileName}" không nhận được phản hồi (FCA nuốt lỗi cookie). Tự động cào lại cookie mới...`);
-          const brokenAppstatePath = path.join(__dirname, 'runtime', 'appstates', `appstate_${cred.profileName}.json`);
-          try {
-            if (fs.existsSync(brokenAppstatePath)) fs.unlinkSync(brokenAppstatePath);
-          } catch (e) {}
-          runAutoExtractor(cred.profileName).catch(() => {});
-          requestWorkerRestart(`tự động cào lại cookie do login timeout cho ${cred.profileName}`);
+          watchdogTriggered = true;
+          console.warn(`[⏳ WATCHDOG] Đăng nhập Profile "${cred.profileName}" không nhận được phản hồi sau 30s. Đang kiểm tra phiên qua tầng HTTP/TLS nhẹ...`);
+          recoverOrRefreshProfileSession(cred.profileName, "login timeout 30s", { rotateOnFailure: true })
+            .catch(() => {
+              requestWorkerRestart(`tự động kiểm tra cookie do login timeout cho ${cred.profileName}`);
+            });
         }
       }, 30000);
 
       login(
         { appState: cred.appState },
-        fcaOptions,
+        profileFcaOptions,
         async (err, api) => {
           callbackCalled = true;
           clearTimeout(loginWatchdog);
+          if (watchdogTriggered) return;
           if (err) {
             const errStr = String(err.message || err);
             const isCtxErr = errStr.includes("reading 'ctx'") || errStr.includes("ctx");
             const errReason = isCtxErr ? "Cookie hết hạn hoặc tài khoản bị văng checkpoint Facebook" : errStr;
             console.error(`❌ LỖI ĐĂNG NHẬP cho Profile "${cred.profileName}": ${errReason}`);
+            console.warn(`[🚨 CẢNH BÁO] Profile "${cred.profileName}" lỗi đăng nhập FCA. Đang kiểm tra & khôi phục qua tầng HTTP/TLS nhẹ...`);
 
-            // Xóa ngay appstate hỏng để lần thử sau bot nhận diện là thiếu và tự lấy mới qua Browser
-            const brokenAppstatePath = path.join(__dirname, "runtime", "appstates", `appstate_${cred.profileName}.json`);
-            if (fs.existsSync(brokenAppstatePath)) {
-              try {
-                fs.unlinkSync(brokenAppstatePath);
-                console.log(`[🗑️] Đã xóa appstate hỏng của Profile "${cred.profileName}" để lấy lại mới.`);
-              } catch (e) { }
-            }
-
-            console.warn(`[🚨 CẢNH BÁO] Profile "${cred.profileName}" bị hết hạn cookie / checkpoint. Tự động khởi chạy Trình duyệt lấy lại cookie mới...`);
-            runAutoExtractor(cred.profileName).then(async (success) => {
-              if (!success) {
-                const rotated = await handleProfileCheckpointAndRotate(cred.profileName);
-                if (!rotated) {
-                  requestWorkerRestart(`thử lại đăng nhập cho ${cred.profileName}`);
-                }
-                return;
-              }
-              requestWorkerRestart(`tự động lấy lại cookie mới cho ${cred.profileName}`);
-            }).catch(() => {
-              requestWorkerRestart(`thử lại đăng nhập cho ${cred.profileName}`);
-            });
+            recoverOrRefreshProfileSession(cred.profileName, errReason, { rotateOnFailure: true })
+              .catch(() => {
+                requestWorkerRestart(`thử lại đăng nhập cho ${cred.profileName}`);
+              });
             return;
           }
 
           if (typeof api.setOptions === "function") {
-            api.setOptions(fcaOptions);
+            api.setOptions(profileFcaOptions);
           }
 
           // === BỌC HÀM HỖ TRỢ E2EE (REACTION, TYPING INDICATOR, UNSEND) ===
@@ -1263,6 +1410,7 @@ const attemptLogin = () => {
               }
 
               try {
+                const targetBlockedProfile = cred.profileName || global.current_logging_profile || "Default";
                 if (isBlocked) {
                   const blockedPath = path.join(__dirname, 'runtime', 'blocked_accounts.json');
                   let blockedData = {};
@@ -1270,16 +1418,7 @@ const attemptLogin = () => {
                     try { blockedData = JSON.parse(fs.readFileSync(blockedPath, 'utf8')); } catch (e) { }
                   }
 
-                  const activeInfoPath = path.join(__dirname, 'runtime', 'active_profile.json');
-                  let activeProfileDir = "Default";
-                  if (fs.existsSync(activeInfoPath)) {
-                    try {
-                      const info = JSON.parse(fs.readFileSync(activeInfoPath, 'utf8'));
-                      if (info.profileDir) activeProfileDir = info.profileDir;
-                    } catch (e) { }
-                  }
-
-                  blockedData[activeProfileDir] = {
+                  blockedData[targetBlockedProfile] = {
                     blockedAt: Date.now(),
                     unblockAt: Date.now() + (1 * 60 * 60 * 1000),
                     botID: botID
@@ -1288,7 +1427,7 @@ const attemptLogin = () => {
                 }
 
                 // Xóa file appstate của đúng Profile này để lần sau Playwright tự động quét lại cookie mới
-                const blockedProfileAppstate = path.join(__dirname, "runtime", "appstates", `appstate_${global.current_logging_profile || cred.profileName}.json`);
+                const blockedProfileAppstate = path.join(__dirname, "runtime", "appstates", `appstate_${targetBlockedProfile}.json`);
                 try {
                   if (fs.existsSync(blockedProfileAppstate)) fs.unlinkSync(blockedProfileAppstate);
                 } catch (e) {}
@@ -1298,13 +1437,16 @@ const attemptLogin = () => {
 
               // Xoay tua Profile ngay lập tức sang nick dự phòng trong Cụm
               (async () => {
+                let rotated = false;
                 try {
-                  await handleProfileCheckpointAndRotate(cred.profileName, "Tài khoản bị Facebook khóa tính năng hoặc lỗi phiên trình duyệt (1390008 / 1357004)");
-                  console.log(`[🔄] Đã tự động xoay vòng active_profile Cụm ${myClusterId} sang nick dự phòng do bị Facebook Block Action.`);
+                  rotated = await handleProfileCheckpointAndRotate(cred.profileName, "Tài khoản bị Facebook khóa tính năng hoặc lỗi phiên trình duyệt (1390008 / 1357004)");
+                  console.log(`[🔄] Đã tự động xoay vòng active_profile Cụm ${currentClusterId} sang nick dự phòng do bị Facebook Block Action.`);
                 } catch (e) {
                   console.error("❌ Lỗi khi xoay profile do block action:", e);
                 } finally {
-                  requestWorkerRestart(`xoay profile do block action cho ${cred.profileName}`);
+                  if (!rotated) {
+                    requestWorkerRestart(`xoay profile do block action cho ${cred.profileName}`);
+                  }
                 }
               })();
 
@@ -1406,11 +1548,11 @@ const attemptLogin = () => {
           // Ghi nhận và lưu trữ botID vào file runtime/bot_info.json (tách biệt hoàn toàn với adminIDs)
           if (!global.botID) global.botID = String(botID);
           try {
-            const { saveBotIdentity } = require("./modules/utils/botIdentity");
+            const { saveBotIdentity } = require(path.resolve(__dirname, "./modules/utils/botIdentity"));
             saveBotIdentity({
               botID,
               clusterId: currentClusterId,
-              profileName: typeof profileName !== "undefined" ? profileName : "Default",
+              profileName: cred.profileName || "Default",
             });
           } catch (err) {
             console.error("❌ Lỗi lưu thông tin UID bot vào bot_info.json:", err.message);
@@ -1418,7 +1560,7 @@ const attemptLogin = () => {
 
           // Tự động kiểm tra và tiếp tục gửi thông báo sendallbox còn dở dang (nếu bot bị ngắt giữa chừng trước đó)
           try {
-            const { resumeBroadcastIfPending } = require("./modules/commands/adminbot/sendallbox");
+            const { resumeBroadcastIfPending } = require(path.resolve(__dirname, "./modules/commands/adminbot/sendallbox"));
             if (typeof resumeBroadcastIfPending === "function") {
               resumeBroadcastIfPending(api);
             }
@@ -1506,18 +1648,28 @@ const attemptLogin = () => {
             } catch (err) { }
           };
 
-          // Lưu mỗi 10 phút
-          setInterval(saveAppState, 10 * 60 * 1000);
+          // Lưu mỗi 10 phút (chống chồng lấp timer khi re-login)
+          global._latestSaveAppState = saveAppState;
+          if (global._saveAppStateTimer) clearInterval(global._saveAppStateTimer);
+          global._saveAppStateTimer = setInterval(() => {
+            if (typeof global._latestSaveAppState === "function") global._latestSaveAppState();
+          }, 10 * 60 * 1000);
 
-          // Lưu khẩn cấp ngay khi dùng lệnh `pm2 restart` (PM2 gửi SIGINT)
-          process.on('SIGINT', () => {
-            saveAppState();
-            process.exit(0);
-          });
-          process.on('SIGTERM', () => {
-            saveAppState();
-            process.exit(0);
-          });
+          // Đảm bảo flush thống kê tin nhắn trước, rồi mới lưu appstate và thoát an toàn khi nhận SIGINT/SIGTERM
+          if (!global._gracefulExitRegistered) {
+            global._gracefulExitRegistered = true;
+            const handleWorkerShutdown = () => {
+              if (typeof global.flushStatsToDisk === "function") {
+                try { global.flushStatsToDisk(); } catch (_) {}
+              }
+              if (typeof global._latestSaveAppState === "function") {
+                try { global._latestSaveAppState(); } catch (_) {}
+              }
+              process.exit(0);
+            };
+            process.on('SIGINT', handleWorkerShutdown);
+            process.on('SIGTERM', handleWorkerShutdown);
+          }
 
           // =================================================================
           // ĐOẠN MỚI: KIỂM TRA THÔNG BÁO RESET THÀNH CÔNG
@@ -1714,13 +1866,19 @@ const attemptLogin = () => {
             }
           };
 
-          // Tự động flush dữ liệu định kỳ mỗi 15 giây nếu có tin nhắn mới
-          setInterval(flushStatsToDisk, 15000);
+          // Tự động flush dữ liệu định kỳ mỗi 15 giây nếu có tin nhắn mới (chống chồng lấp timer khi re-login)
+          global.flushStatsToDisk = flushStatsToDisk;
+          if (global._flushStatsTimer) clearInterval(global._flushStatsTimer);
+          global._flushStatsTimer = setInterval(flushStatsToDisk, 15000);
 
-          // Flush an toàn khi tắt bot
-          process.on("SIGINT", flushStatsToDisk);
-          process.on("SIGTERM", flushStatsToDisk);
-          process.on("exit", flushStatsToDisk);
+          if (!global._exitFlushRegistered) {
+            global._exitFlushRegistered = true;
+            process.on("exit", () => {
+              if (typeof global.flushStatsToDisk === "function") {
+                try { global.flushStatsToDisk(); } catch (_) {}
+              }
+            });
+          }
 
           // Kích hoạt nạp vào RAM và phơi bày global ngay lập tức
           loadMessageStatsToRam();
@@ -2112,12 +2270,14 @@ const attemptLogin = () => {
                 if (!myClusterThreadIds.has(String(threadID))) continue;
                 if (state[threadID] === yesterdayKey) continue;
 
+                const retryKey = `${threadID}:${yesterdayKey}`;
+
                 // Kiểm tra cooldown nếu nhóm này vừa bị lỗi
-                const cooldownUntil = dailyTopFailureCooldowns.get(threadID) || 0;
+                const cooldownUntil = dailyTopFailureCooldowns.get(retryKey) || 0;
                 if (nowTs < cooldownUntil) continue;
 
                 // Kiểm tra số lần thử lại tối đa (3 lần/ngày)
-                const retries = dailyTopRetryCounts.get(threadID) || 0;
+                const retries = dailyTopRetryCounts.get(retryKey) || 0;
                 if (retries >= 3) continue;
 
                 // Kiểm tra trạng thái thuê bot
@@ -2238,8 +2398,8 @@ const attemptLogin = () => {
                   if (sendResult && !isFakeOfflineId) {
                     state[threadID] = yesterdayKey;
                     writeDailyTopState(state);
-                    dailyTopFailureCooldowns.delete(threadID);
-                    dailyTopRetryCounts.delete(threadID);
+                    dailyTopFailureCooldowns.delete(retryKey);
+                    dailyTopRetryCounts.delete(retryKey);
                     console.log(`✅ Đã gửi TOP 10 tương tác ngày cho nhóm ${threadID}`);
                   } else {
                     throw new Error("Không nhận được messageID xác nhận từ Facebook");
@@ -2257,9 +2417,9 @@ const attemptLogin = () => {
                     writeDailyTopState(state);
                   } else {
                     // Lỗi tạm thời: KHÔNG đánh dấu đã gửi (tránh fake status), thiết lập cooldown 5 phút
-                    const currentRetries = (dailyTopRetryCounts.get(threadID) || 0) + 1;
-                    dailyTopRetryCounts.set(threadID, currentRetries);
-                    dailyTopFailureCooldowns.set(threadID, Date.now() + 5 * 60 * 1000);
+                    const currentRetries = (dailyTopRetryCounts.get(retryKey) || 0) + 1;
+                    dailyTopRetryCounts.set(retryKey, currentRetries);
+                    dailyTopFailureCooldowns.set(retryKey, Date.now() + 5 * 60 * 1000);
                     console.log(`⏳ Sẽ thử lại gửi TOP 10 cho nhóm ${threadID} sau 5 phút (Lần thử: ${currentRetries}/3)`);
                   }
                 }
@@ -2300,12 +2460,14 @@ const attemptLogin = () => {
                 if (!myClusterThreadIds.has(String(threadID))) continue;
                 if (state[threadID] === previousMonthKey) continue;
 
+                const monthRetryKey = `${threadID}:${previousMonthKey}`;
+
                 // Kiểm tra cooldown nếu nhóm này vừa bị lỗi
-                const cooldownUntil = monthlyTopFailureCooldowns.get(threadID) || 0;
+                const cooldownUntil = monthlyTopFailureCooldowns.get(monthRetryKey) || 0;
                 if (nowTs < cooldownUntil) continue;
 
                 // Kiểm tra số lần thử lại tối đa (3 lần)
-                const retries = monthlyTopRetryCounts.get(threadID) || 0;
+                const retries = monthlyTopRetryCounts.get(monthRetryKey) || 0;
                 if (retries >= 3) continue;
 
                 // Skip sending monthly stats if the group's rental has expired
@@ -2424,8 +2586,13 @@ const attemptLogin = () => {
                     }
                   });
 
-                  if (sendResult && (sendResult.messageID || sendResult.messageIDs || typeof sendResult === "object")) {
-                    // Reset brokenCount cho toàn bộ thành viên nhóm sau khi báo cáo tháng
+                  const realMonthMid = sendResult && (
+                    sendResult.messageID ||
+                    (Array.isArray(sendResult.messageIDs) && sendResult.messageIDs.length > 0 && sendResult.messageIDs[0])
+                  );
+                  const isFakeMonthOfflineId = !realMonthMid || String(realMonthMid).startsWith("offline_") || sendResult.unconfirmed === true;
+                  if (sendResult && !isFakeMonthOfflineId) {
+                    // Reset brokenCount cho toàn bộ thành viên nhóm sau khi báo cáo tháng được xác nhận gửi thật
                     for (const uid of Object.keys(threadStats)) {
                       if (/^\d+$/.test(uid)) {
                         if (stats[threadID][uid] && stats[threadID][uid].streak) {
@@ -2437,8 +2604,8 @@ const attemptLogin = () => {
 
                     state[threadID] = previousMonthKey;
                     writeMonthlyTopState(state);
-                    monthlyTopFailureCooldowns.delete(threadID);
-                    monthlyTopRetryCounts.delete(threadID);
+                    monthlyTopFailureCooldowns.delete(monthRetryKey);
+                    monthlyTopRetryCounts.delete(monthRetryKey);
                     console.log(
                       `✅ Đã gửi TOP 10 tương tác tháng cho nhóm ${threadID}`,
                     );
@@ -2461,9 +2628,9 @@ const attemptLogin = () => {
                     writeMonthlyTopState(state);
                   } else {
                     // Lỗi tạm thời: KHÔNG đánh dấu đã gửi, thiết lập cooldown 5 phút
-                    const currentRetries = (monthlyTopRetryCounts.get(threadID) || 0) + 1;
-                    monthlyTopRetryCounts.set(threadID, currentRetries);
-                    monthlyTopFailureCooldowns.set(threadID, Date.now() + 5 * 60 * 1000);
+                    const currentRetries = (monthlyTopRetryCounts.get(monthRetryKey) || 0) + 1;
+                    monthlyTopRetryCounts.set(monthRetryKey, currentRetries);
+                    monthlyTopFailureCooldowns.set(monthRetryKey, Date.now() + 5 * 60 * 1000);
                     console.log(`⏳ Sẽ thử lại gửi TOP 10 tháng cho nhóm ${threadID} sau 5 phút (Lần thử: ${currentRetries}/3)`);
                   }
                 }
@@ -2654,48 +2821,40 @@ const attemptLogin = () => {
           api.listenMqtt(async (err, event) => {
             if (err) {
               const errStrFull = JSON.stringify(err || {}).toLowerCase() + " " + String(err.message || err.error || err).toLowerCase();
-              const isRealCheckpoint = errStrFull.includes('not logged in') || 
-                                       errStrFull.includes('account blocked') || 
-                                       errStrFull.includes('checkpoint') || 
-                                       errStrFull.includes('13570') || 
-                                       errStrFull.includes('đóng và mở lại cửa sổ trình duyệt') ||
-                                       errStrFull.includes('connection refused') ||
-                                       errStrFull.includes('connack') ||
-                                       errStrFull.includes('"code":21') ||
-                                       errStrFull.includes('code: 21') ||
-                                       (err && (err.code === 21 || err.code === "21")) ||
-                                       errStrFull.includes('eauth') ||
-                                       errStrFull.includes('invalid session') ||
-                                       errStrFull.includes('session expired') ||
-                                       errStrFull.includes('ctx') ||
-                                       errStrFull.includes('please login') ||
-                                       errStrFull.includes('client disconnecting');
+              const isSessionError = errStrFull.includes('not logged in') || 
+                                     errStrFull.includes('account blocked') || 
+                                     errStrFull.includes('checkpoint') || 
+                                     errStrFull.includes('13570') || 
+                                     errStrFull.includes('đóng và mở lại cửa sổ trình duyệt') ||
+                                     errStrFull.includes('"code":21') ||
+                                     errStrFull.includes('code: 21') ||
+                                     (err && (err.code === 21 || err.code === "21")) ||
+                                     errStrFull.includes('eauth') ||
+                                     errStrFull.includes('invalid session') ||
+                                     errStrFull.includes('session expired') ||
+                                     errStrFull.includes('ctx') ||
+                                     errStrFull.includes('please login');
+
+              const isNetworkDrop = errStrFull.includes('connection refused') ||
+                                    errStrFull.includes('connack') ||
+                                    errStrFull.includes('client disconnecting') ||
+                                    errStrFull.includes('econnreset') ||
+                                    errStrFull.includes('etimedout');
 
               const errMessage = String(err.error || err.message || err);
 
-              if (isRealCheckpoint) {
-                console.error(`❌ Listen Error (Cookie hết hạn / Checkpoint / Logout / Mqtt Drop) cho Profile "${cred.profileName}":`, errMessage);
+              if (isSessionError) {
+                console.error(`❌ Listen Error (Phiên hết hạn / Checkpoint / Logout) cho Profile "${cred.profileName}":`, errMessage);
+                recoverOrRefreshProfileSession(cred.profileName, `Listen Error: ${errMessage}`, { rotateOnFailure: true })
+                  .catch(() => {
+                    requestWorkerRestart(`tự động kiểm tra lại phiên cho ${cred.profileName}`);
+                  });
+                return;
+              }
 
-                // Xóa appstate hỏng của Profile này
-                const brokenProfilePath = path.join(__dirname, 'runtime', 'appstates', `appstate_${cred.profileName}.json`);
-                try {
-                  if (fs.existsSync(brokenProfilePath)) fs.unlinkSync(brokenProfilePath);
-                  console.log(`[🗑️] Đã xóa appstate hỏng của Profile "${cred.profileName}" để tự động lấy lại cookie.`);
-                } catch (e) {}
-
-                console.warn(`[🚨 CẢNH BÁO] Profile "${cred.profileName}" bị mất kết nối/die cookie. Tự động khởi chạy Trình duyệt lấy lại cookie mới...`);
-                runAutoExtractor(cred.profileName).then(async (success) => {
-                  if (!success) {
-                    const rotated = await handleProfileCheckpointAndRotate(cred.profileName);
-                    if (!rotated) {
-                      requestWorkerRestart(`tự động lấy lại cookie mới cho ${cred.profileName}`);
-                    }
-                    return;
-                  }
-                  requestWorkerRestart(`tự động lấy lại cookie mới cho ${cred.profileName}`);
-                }).catch(() => {
-                  requestWorkerRestart(`tự động lấy lại cookie mới cho ${cred.profileName}`);
-                });
+              if (isNetworkDrop) {
+                console.warn(`[⚠️ MẠNG MQTT] Profile "${cred.profileName}" rớt kết nối tạm thời (${errMessage}). Giữ nguyên AppState & kết nối lại Worker...`);
+                requestWorkerRestart(`kết nối lại MQTT sau lỗi mạng cho ${cred.profileName}`);
                 return;
               }
 
@@ -2823,7 +2982,7 @@ const attemptLogin = () => {
               }
 
               try {
-                const { checkRentalStatus } = require("./modules/utils/rental");
+                const { checkRentalStatus } = require(path.resolve(__dirname, "./modules/utils/rental"));
                 return await checkRentalStatus(threadID);
               } catch (err) {
                 console.error("Lỗi kiểm tra trạng thái thuê bot cho event:", err);
@@ -2831,10 +2990,13 @@ const attemptLogin = () => {
               }
             };
 
-            // 1. Xử lý Event hệ thống (Log message)
-            if (event.logMessageType) {
+            // 1. Xử lý Event hệ thống & Event theo event.type (khử trùng lặp nếu khớp cả hai)
+            const dispatchedEvents = new Set();
+            const dispatchMatchingEvents = (typeValue) => {
+              if (!typeValue) return;
               global.events.forEach(async (ev) => {
-                if (ev.eventType && ev.eventType.includes(event.logMessageType)) {
+                if (ev && !dispatchedEvents.has(ev) && ev.eventType && ev.eventType.includes(typeValue)) {
+                  dispatchedEvents.add(ev);
                   try {
                     if (await shouldAllowEvent(ev, event.threadID)) {
                       await ev.execute({ api, event, config });
@@ -2844,22 +3006,9 @@ const attemptLogin = () => {
                   }
                 }
               });
-            }
-
-            // 1b. Xử lý Event theo event.type
-            if (event.type) {
-              global.events.forEach(async (ev) => {
-                if (ev.eventType && ev.eventType.includes(event.type)) {
-                  try {
-                    if (await shouldAllowEvent(ev, event.threadID)) {
-                      await ev.execute({ api, event, config });
-                    }
-                  } catch (e) {
-                    console.error(`❌ Lỗi thực thi event ${ev.name}:`, e.message);
-                  }
-                }
-              });
-            }
+            };
+            dispatchMatchingEvents(event.logMessageType);
+            dispatchMatchingEvents(event.type);
 
             // 1c. Dispatch handleEvent cho tất cả các command (anti, antiSpamBot, resend...)
             if (global.commands && global.commands.size > 0) {
@@ -3242,25 +3391,12 @@ const attemptLogin = () => {
                 event,
                 config: { ...config, prefix },
                 legacyHandlerFn: async () => {
-                  console.log("DBG message_reply event:", JSON.stringify({
-                    type: event.type,
-                    senderID: event.senderID,
-                    threadID: event.threadID,
-                    messageID: event.messageID,
-                    messageReply: event.messageReply ? {
-                      messageID: event.messageReply.messageID,
-                      senderID: event.messageReply.senderID,
-                      body: event.messageReply.body
-                    } : null
-                  }, null, 2));
-                  const { checkRentalStatus } = require("./modules/utils/rental");
+                  const { checkRentalStatus } = require(path.resolve(__dirname, "./modules/utils/rental"));
                   const isRented = await checkRentalStatus(event.threadID);
                   const adminList = Array.isArray(config?.adminIDs) ? config.adminIDs : (Array.isArray(global.config?.adminIDs) ? global.config.adminIDs : []);
                   const isAdmin = adminList.includes(event.senderID) || String(event.senderID) === String(botID);
                   const repliedText = String(event.messageReply?.body || "");
                   const isThuebotMenuReply = repliedText.includes("BẢNG GIÁ THUÊ BOT") || repliedText.includes("DANH SÁCH NHÓM THUÊ BOT") || repliedText.includes("DANH SÁCH NHÓM") || repliedText.includes("LỊCH SỬ ĐƠN HÀNG");
-
-                  const permCheck = await checkPermission(event.threadID, event.senderID, api);
 
                   let handled = false;
                   if (global.commands && global.commands.size > 0) {

@@ -30,10 +30,7 @@ function getDBConfigFromRuntime(config) {
     }
 
     try {
-        let configPath = path.resolve(process.cwd(), "config.json");
-        if (!fs.existsSync(configPath)) {
-            configPath = path.resolve(__dirname, "../../config.json");
-        }
+        const configPath = path.resolve(__dirname, "../../config.json");
         if (!fs.existsSync(configPath)) return { type: "sqlite" };
         const fileConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
         const fileDb = fileConfig?.database || {};

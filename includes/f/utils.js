@@ -4,44 +4,281 @@
 /* eslint-disable no-prototype-builtins */
 
 "use strict";
+var path = require("path");
 var url = require("url");
 var log = require("npmlog");
 var stream = require("stream");
 var bluebird = require("bluebird");
 var querystring = require("querystring");
+var qsLib = require(path.resolve(__dirname, "node_modules/qs"));
+var { Impit } = require("impit");
 var request = bluebird.promisify(require("request").defaults({ jar: true }));
 
-/**
- * @param {any} url
- */
+var BOT_ROOT = path.resolve(__dirname, "../..");
+var { splitSetCookieHeaders } = require(path.resolve(BOT_ROOT, "src/utils/fbTlsClient"));
+var { DEFAULT_LINUX_CHROME_UA } = require(path.resolve(BOT_ROOT, "src/utils/deviceVault"));
 
-function setProxy(url) {
-    if (typeof url == "undefined") return request = bluebird.promisify(require("request").defaults({ jar: true }));
-    return request = bluebird.promisify(require("request").defaults({ jar: true, proxy: url }));
+var REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+var SUPPORTED_IMPIT_CHROME_VERSIONS = new Set([
+    100, 101, 104, 107, 110, 116, 124, 125, 131, 136, 142, 151, 155, 156, 157
+]);
+var currentProxyUrl = undefined;
+var impitPool = new Map();
+
+function resolveImpitBrowser(userAgent) {
+    var m = String(userAgent || "").match(/Chrome\/(\d+)/i);
+    if (m) {
+        var ver = parseInt(m[1], 10);
+        if (SUPPORTED_IMPIT_CHROME_VERSIONS.has(ver)) return "chrome" + ver;
+    }
+    return "chrome";
+}
+
+function extractChromeMajor(userAgent) {
+    var m = String(userAgent || "").match(/Chrome\/(\d+)/i);
+    return m ? m[1] : "131";
+}
+
+function resolvePlatformHint(userAgent) {
+    var ua = String(userAgent || "");
+    if (/Windows/i.test(ua)) return '"Windows"';
+    if (/Macintosh|Mac OS X/i.test(ua)) return '"macOS"';
+    return '"Linux"';
+}
+
+function getImpitClient(userAgent, proxyOverride) {
+    var ua = (typeof userAgent === "string" && userAgent.trim()) ? userAgent.trim() : DEFAULT_LINUX_CHROME_UA;
+    var effectiveProxy = proxyOverride !== undefined ? proxyOverride : currentProxyUrl;
+    var browser = resolveImpitBrowser(ua);
+    var cacheKey = browser + "|" + (effectiveProxy || "");
+    if (impitPool.has(cacheKey)) {
+        return impitPool.get(cacheKey);
+    }
+    if (impitPool.size >= 16) {
+        var firstKey = impitPool.keys().next().value;
+        impitPool.delete(firstKey);
+    }
+    var client = new Impit({
+        browser: browser,
+        followRedirects: false,
+        timeout: 60000,
+        ...(effectiveProxy ? { proxyUrl: effectiveProxy } : {})
+    });
+    impitPool.set(cacheKey, client);
+    return client;
 }
 
 /**
- * @param {string | URL} url
- * @param {{ userAgent: any; }} options
- * @param {{ region: any; }} [ctx]
- * @param {undefined} [customHeader]
+ * @param {any} proxyUrl
  */
 
-function getHeaders(url, options, ctx, customHeader) {
+function setProxy(proxyUrl) {
+    impitPool.clear();
+    if (typeof proxyUrl == "undefined" || !proxyUrl) {
+        currentProxyUrl = undefined;
+        return request = bluebird.promisify(require("request").defaults({ jar: true }));
+    }
+    currentProxyUrl = proxyUrl;
+    return request = bluebird.promisify(require("request").defaults({ jar: true, proxy: proxyUrl }));
+}
+
+function isTopLevelNavigationUrl(targetUrl, method) {
+    if (String(method || "GET").toUpperCase() !== "GET") return false;
+    var u = String(targetUrl || "");
+    return !/[?&]__a=1\b|\/ajax\/|\/api\/graphql|\/messaging\//i.test(u);
+}
+
+/**
+ * @param {string | URL} targetUrl
+ * @param {{ userAgent?: any; }} [options]
+ * @param {{ region?: any; noRef?: boolean; }} [ctx]
+ * @param {Record<string, any>} [customHeader]
+ * @param {string} [method]
+ */
+
+function getHeaders(targetUrl, options, ctx, customHeader, method) {
+    var opts = options || {};
+    var reqMethod = String(method || "POST").toUpperCase();
+    var ua = opts.userAgent || DEFAULT_LINUX_CHROME_UA;
+    var chromeMajor = extractChromeMajor(ua);
+    var secChUa = '"Chromium";v="' + chromeMajor + '", "Not_A Brand";v="24", "Google Chrome";v="' + chromeMajor + '"';
+    var isNav = isTopLevelNavigationUrl(targetUrl, reqMethod);
+
     var headers = {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Referer: "https://www.facebook.com/",
-        Host: url.replace("https://", "").split("/")[0],
-        Origin: "https://www.facebook.com",
-        "user-agent": (options.userAgent || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/103.0.5060.114 Safari/537.36"),
-        Connection: "keep-alive",
-        "sec-fetch-site": 'same-origin',
-        "sec-fetch-mode": 'cors'
+        "user-agent": ua,
+        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Sec-CH-UA": secChUa,
+        "Sec-CH-UA-Mobile": "?0",
+        "Sec-CH-UA-Platform": resolvePlatformHint(ua)
     };
-    if (customHeader) Object.assign(headers, customHeader);
+
+    if (isNav) {
+        headers.Accept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";
+        headers["Sec-Fetch-Dest"] = "document";
+        headers["Sec-Fetch-Mode"] = "navigate";
+        headers["Sec-Fetch-Site"] = (ctx && ctx.noRef) ? "none" : "same-origin";
+        headers["Sec-Fetch-User"] = "?1";
+        headers["Upgrade-Insecure-Requests"] = "1";
+        if (!(ctx && ctx.noRef)) {
+            headers.Referer = "https://www.facebook.com/";
+        }
+    } else {
+        headers.Accept = "*/*";
+        headers["Sec-Fetch-Dest"] = "empty";
+        headers["Sec-Fetch-Mode"] = "cors";
+        headers["Sec-Fetch-Site"] = "same-origin";
+        if (!(ctx && ctx.noRef)) {
+            headers.Referer = "https://www.facebook.com/";
+        }
+        if (reqMethod === "POST") {
+            headers["Content-Type"] = "application/x-www-form-urlencoded";
+            headers.Origin = "https://www.facebook.com";
+        }
+    }
+
     if (ctx && ctx.region) headers["X-MSGR-Region"] = ctx.region;
+    if (customHeader) Object.assign(headers, customHeader);
 
     return headers;
+}
+
+function appendQueryParams(targetUrl, qsObj) {
+    if (!qsObj || getType(qsObj) !== "Object") return String(targetUrl);
+    var cleanQs = {};
+    var hasKeys = false;
+    for (var prop in qsObj) {
+        if (Object.prototype.hasOwnProperty.call(qsObj, prop) && qsObj[prop] !== undefined) {
+            hasKeys = true;
+            cleanQs[prop] = getType(qsObj[prop]) === "Object" ? JSON.stringify(qsObj[prop]) : qsObj[prop];
+        }
+    }
+    if (!hasKeys) return String(targetUrl);
+    var parsed = new URL(String(targetUrl));
+    var existing = parsed.search ? qsLib.parse(parsed.search.slice(1)) : {};
+    var merged = Object.assign({}, existing, cleanQs);
+    var searchStr = qsLib.stringify(merged);
+    parsed.search = searchStr ? "?" + searchStr : "";
+    return parsed.toString();
+}
+
+function syncResponseCookiesToJar(jar, setCookieList, currentUrl) {
+    if (!jar || typeof jar.setCookie !== "function" || !Array.isArray(setCookieList)) return;
+    for (var i = 0; i < setCookieList.length; i++) {
+        var c = setCookieList[i];
+        try {
+            jar.setCookie(c, currentUrl);
+            if (c.indexOf(".facebook.com") > -1) {
+                jar.setCookie(c, "https://www.facebook.com");
+                jar.setCookie(c.replace(/domain=\.facebook\.com/i, "domain=.messenger.com"), "https://www.messenger.com");
+            }
+        } catch (_) {}
+    }
+}
+
+function buildCompatibleUri(targetUrl) {
+    var u = new URL(String(targetUrl));
+    return {
+        protocol: u.protocol,
+        host: u.host,
+        hostname: u.hostname,
+        port: u.port,
+        pathname: u.pathname,
+        search: u.search,
+        path: u.pathname + u.search,
+        href: u.href
+    };
+}
+
+function executeImpitRequest(targetUrl, cfg) {
+    return bluebird.resolve().then(async function () {
+        var method = String(cfg.method || "GET").toUpperCase();
+        var jar = cfg.jar;
+        var opts = cfg.options || {};
+        var ctx = cfg.ctx;
+        var customHeader = cfg.customHeader;
+        var currentUrl = appendQueryParams(targetUrl, cfg.qs);
+        var bodyStr = undefined;
+
+        if (method === "POST" && cfg.form !== undefined && cfg.form !== null) {
+            bodyStr = typeof cfg.form === "string" ? cfg.form : qsLib.stringify(cfg.form);
+        }
+
+        var proxyOverride = typeof opts.proxy === "string" ? opts.proxy : undefined;
+        var client = getImpitClient(opts.userAgent, proxyOverride);
+        var followGetRedirects = method === "GET" || method === "HEAD";
+        var maxRedirects = followGetRedirects ? 10 : 0;
+        var allSetCookies = [];
+
+        for (var hop = 0; hop <= maxRedirects; hop++) {
+            var reqHeaders = getHeaders(currentUrl, opts, ctx, customHeader, method);
+            if (jar && typeof jar.getCookieString === "function" && !reqHeaders.Cookie && !reqHeaders.cookie) {
+                try {
+                    var cookieStr = jar.getCookieString(currentUrl);
+                    if (cookieStr) reqHeaders.Cookie = cookieStr;
+                } catch (_) {}
+            }
+
+            var res = await client.fetch(currentUrl, {
+                method: method,
+                headers: reqHeaders,
+                body: method === "GET" || method === "HEAD" ? undefined : bodyStr,
+                redirect: "manual",
+                timeout: 60000
+            });
+
+            var hopCookies = splitSetCookieHeaders(res.headers);
+            if (hopCookies.length > 0) {
+                allSetCookies = allSetCookies.concat(hopCookies);
+                syncResponseCookiesToJar(jar, hopCookies, currentUrl);
+            }
+
+            var location = res.headers && typeof res.headers.get === "function" ? res.headers.get("location") : null;
+            if (followGetRedirects && REDIRECT_STATUSES.has(res.status) && location && hop < maxRedirects) {
+                try {
+                    if (res.body && typeof res.body.cancel === "function") {
+                        await res.body.cancel().catch(function () {});
+                    }
+                } catch (_) {}
+                currentUrl = new URL(location, currentUrl).toString();
+                if ((res.status === 301 || res.status === 302) && method === "POST") {
+                    method = "GET";
+                    bodyStr = undefined;
+                } else if (res.status === 303 && method !== "HEAD") {
+                    method = "GET";
+                    bodyStr = undefined;
+                }
+                continue;
+            }
+
+            var textBody = await res.text();
+            var normalizedHeaders = {};
+            if (res.headers && typeof res.headers.entries === "function") {
+                for (var entry of res.headers.entries()) {
+                    var hKey = String(entry[0]).toLowerCase();
+                    if (hKey !== "set-cookie") {
+                        normalizedHeaders[hKey] = entry[1];
+                    }
+                }
+            }
+            if (allSetCookies.length > 0) {
+                normalizedHeaders["set-cookie"] = allSetCookies;
+            }
+
+            return {
+                statusCode: res.status,
+                headers: normalizedHeaders,
+                body: textBody,
+                request: {
+                    uri: buildCompatibleUri(currentUrl),
+                    method: method,
+                    headers: reqHeaders,
+                    formData: cfg.form || null
+                }
+            };
+        }
+
+        throw new Error("Exceeded maximum redirects for " + targetUrl);
+    });
 }
 
 /**
@@ -63,40 +300,28 @@ function isReadableStream(obj) {
  * @param {{ [x: string]: any; fb_dtsg?: any; jazoest?: any; hasOwnProperty?: any; }} qs
  * @param {any} options
  * @param {any} ctx
+ * @param {any} [customHeader]
  */
 
-function get(url, jar, qs, options, ctx) {
-    // I'm still confused about this
-    if (getType(qs) === "Object")
-        for (var prop in qs)
-            if (qs.hasOwnProperty(prop) && getType(qs[prop]) === "Object") qs[prop] = JSON.stringify(qs[prop]);
-    var op = {
-        headers: getHeaders(url, options, ctx),
-        timeout: 60000,
-        qs: qs,
-        url: url,
+function get(url, jar, qs, options, ctx, customHeader) {
+    return executeImpitRequest(url, {
         method: "GET",
         jar: jar,
-        gzip: true
-    };
-
-    return request(op).then(function(res) {
-        return res;
+        qs: qs,
+        options: options,
+        ctx: ctx,
+        customHeader: customHeader
     });
 }
 
 function post(url, jar, form, options, ctx, customHeader) {
-    var op = {
-        headers: getHeaders(url, options),
-        timeout: 60000,
-        url: url,
+    return executeImpitRequest(url, {
         method: "POST",
-        form: form,
         jar: jar,
-        gzip: true
-    };
-    return request(op).then(function(res) {
-        return res;
+        form: form,
+        options: options,
+        ctx: ctx,
+        customHeader: customHeader
     });
 }
 
@@ -114,7 +339,7 @@ fb_dtsg: any; jazoest: any; }} qs
  */
 
 function postFormData(url, jar, form, qs, options, ctx) {
-    var headers = getHeaders(url, options, ctx);
+    var headers = getHeaders(url, options, ctx, null, "POST");
     headers["Content-Type"] = "multipart/form-data";
     var op = {
         headers: headers,
@@ -2649,8 +2874,8 @@ function makeDefaults(html, userID, ctx) {
      * @param {any} ctxx
      */
 
-    function postWithDefaults(url, jar, form, ctxx) {
-        return post(url, jar, mergeWithDefaults(form), ctx.globalOptions, ctxx || ctx);
+    function postWithDefaults(url, jar, form, ctxx, customHeader) {
+        return post(url, jar, mergeWithDefaults(form), ctx.globalOptions, ctxx || ctx, customHeader);
     }
 
     /**
@@ -2658,10 +2883,11 @@ function makeDefaults(html, userID, ctx) {
      * @param {any} jar
      * @param {any} qs
      * @param {any} ctxx
+     * @param {any} [customHeader]
      */
 
-    function getWithDefaults(url, jar, qs, ctxx) {
-        return get(url, jar, mergeWithDefaults(qs), ctx.globalOptions, ctxx || ctx);
+    function getWithDefaults(url, jar, qs, ctxx, customHeader) {
+        return get(url, jar, mergeWithDefaults(qs), ctx.globalOptions, ctxx || ctx, customHeader);
     }
 
     /**
@@ -2706,7 +2932,7 @@ function parseAndCheckLogin(ctx, defaultFuncs, retryCount) {
                 var retryTime = Math.floor(Math.random() * 5000);
                 log.warn("parseAndCheckLogin", "Got status code " + data.statusCode + " - " + retryCount + ". attempt to retry in " + retryTime + " milliseconds...");
                 var url = data.request.uri.protocol + "//" + data.request.uri.hostname + data.request.uri.pathname;
-                if (data.request.headers["Content-Type"].split(";")[0] === "multipart/form-data") {
+                if ((data.request.headers["Content-Type"] || data.request.headers["content-type"] || "").split(";")[0] === "multipart/form-data") {
                     return bluebird.delay(retryTime).then(() => defaultFuncs.postFormData(url, ctx.jar, data.request.formData, {}))
                         .then(parseAndCheckLogin(ctx, defaultFuncs, retryCount));
                 } else {
@@ -2991,7 +3217,7 @@ function getAppState(jar, Encode) {
     var logger = require('./logger'),languageFile = require('./Language/index.json');
     var Language = languageFile.find(i => i.Language == globalThis.Fca.Require.FastConfig.Language).Folder.Index;
     var data;
-        switch (require(process.cwd() + "/FastConfigFca.json").EncryptFeature) {
+        switch (require(path.resolve(BOT_ROOT, "FastConfigFca.json")).EncryptFeature) {
             case true: {
                 if (Encode == undefined) Encode = true;
                 if (process.env['FBKEY'] != undefined && Encode) {
@@ -3006,7 +3232,7 @@ function getAppState(jar, Encode) {
             }
                 break;
             default: {
-                logger.Normal(getText(Language.IsNotABoolean,require(process.cwd() + "/FastConfigFca.json").EncryptFeature));
+                logger.Normal(getText(Language.IsNotABoolean,require(path.resolve(BOT_ROOT, "FastConfigFca.json")).EncryptFeature));
                 data = appstate;
             } 
         }
@@ -3100,6 +3326,8 @@ function cleanHTML (text) {
 module.exports = {
     cleanHTML,
     isReadableStream:isReadableStream,
+    setProxy:setProxy,
+    getHeaders:getHeaders,
     get:get,
     post:post,
     postFormData:postFormData,

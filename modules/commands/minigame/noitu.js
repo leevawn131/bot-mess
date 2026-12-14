@@ -3,7 +3,7 @@ const { execute: executeQuery } = require("../../utils/database");
 const { toAdminIdList } = require("../../utils/checkPermission");
 const { getThreadInfoCached } = require("../../utils/threadInfo");
 const axios = require("axios");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 async function resolveUserName(api, threadID, uid) {
     const id = String(uid || "").trim();

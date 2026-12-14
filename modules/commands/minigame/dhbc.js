@@ -2,7 +2,8 @@
 const { createCanvas } = require('@napi-rs/canvas');
 const fs = require('fs');
 const path = require('path');
-const { checkCooldown } = require('../../utils/cooldown');
+const { checkCooldown } = require(path.resolve(__dirname, '../../utils/cooldown'));
+const { execute } = require(path.resolve(__dirname, '../../utils/database'));
 const prefix = process.env.BOT_PREFIX || '!';
 
 const puzzles = [
@@ -307,7 +308,7 @@ module.exports = {
         const { threadID, senderID } = event;
         const key = String(threadID);
 
-        const cooldownCheck = checkCooldown(senderID, "dhbc", 5);
+        const cooldownCheck = checkCooldown({ command: "dhbc", key: senderID, durationMs: 5000 });
         if (!cooldownCheck.allowed) {
             return api.sendMessage(`⏱️ Bạn thao tác quá nhanh! Vui lòng đợi ${cooldownCheck.timeLeft}s nữa.`, threadID, event.messageID);
         }
@@ -466,15 +467,30 @@ module.exports = {
             try {
                 if (Users && typeof Users.getNameUser === 'function') {
                     userName = await Users.getNameUser(senderID);
+                } else {
+                    const uRows = await execute(
+                        "SELECT name FROM messenger_users WHERE thread_id = ? AND psid = ? LIMIT 1",
+                        [String(threadID), String(senderID)]
+                    );
+                    if (uRows && uRows[0] && uRows[0].name) {
+                        userName = uRows[0].name;
+                    } else if (global.data?.userName?.has(String(senderID))) {
+                        userName = global.data.userName.get(String(senderID));
+                    }
                 }
             } catch (e) {}
 
-            if (Currencies && typeof Currencies.increaseMoney === 'function') {
-                try {
+            try {
+                if (Currencies && typeof Currencies.increaseMoney === 'function') {
                     await Currencies.increaseMoney(senderID, rewardCoins);
-                } catch (e) {
-                    console.error("Lỗi cộng xu ĐHBC:", e);
+                } else {
+                    await execute(
+                        "UPDATE messenger_users SET credits = credits + ? WHERE thread_id = ? AND psid = ?",
+                        [rewardCoins, String(threadID), String(senderID)]
+                    );
                 }
+            } catch (e) {
+                console.error("Lỗi cộng xu ĐHBC:", e);
             }
 
             return api.sendMessage(

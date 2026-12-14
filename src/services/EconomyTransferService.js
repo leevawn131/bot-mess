@@ -168,7 +168,7 @@ class EconomyTransferService {
       if (!targetCheck || targetCheck.length === 0) {
         await conn.execute(
           "INSERT INTO messenger_users (thread_id, psid, name, credits) VALUES (?, ?, ?, 10000)",
-          [sThreadID, sTargetID, targetName, 10000]
+          [sThreadID, sTargetID, targetName]
         );
       }
 
@@ -200,14 +200,23 @@ class EconomyTransferService {
         );
       }
 
-      // Cập nhật hạn mức đã chuyển trong ngày
+      // Cập nhật hạn mức đã chuyển trong ngày (reset sang ngày mới nếu qua 00:00 UTC+7)
       if (sSenderID !== BOSS_ID) {
         const now = new Date();
-        const [limitCheck] = await conn.execute("SELECT psid FROM transfer_limits WHERE psid = ?", [sSenderID]);
+        const vnNowStr = new Date(now.getTime() + 7 * 60 * 60 * 1000).toISOString().split('T')[0];
+        const [limitCheck] = await conn.execute(
+          "SELECT psid, transferred_today, last_reset FROM transfer_limits WHERE psid = ?",
+          [sSenderID]
+        );
         if (limitCheck && limitCheck.length > 0) {
+          const prevReset = limitCheck[0].last_reset ? new Date(limitCheck[0].last_reset) : new Date(0);
+          const prevResetStr = new Date(prevReset.getTime() + 7 * 60 * 60 * 1000).toISOString().split('T')[0];
+          const nextTransferred = (prevResetStr === vnNowStr)
+            ? (parseInt(limitCheck[0].transferred_today || 0, 10) + cleanAmount)
+            : cleanAmount;
           await conn.execute(
-            "UPDATE transfer_limits SET transferred_today = transferred_today + ?, last_reset = ? WHERE psid = ?",
-            [cleanAmount, now, sSenderID]
+            "UPDATE transfer_limits SET transferred_today = ?, last_reset = ? WHERE psid = ?",
+            [nextTransferred, now, sSenderID]
           );
         } else {
           await conn.execute(

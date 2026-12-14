@@ -56,20 +56,33 @@ function matchUsersByName(users, targetName) {
 }
 
 /**
- * Phân tích số tiền linh hoạt: hỗ trợ cả số thường lẫn định dạng tiếng Việt (50k, 50m, 50,000)
+ * Phân tích số tiền linh hoạt: hỗ trợ cả số thường lẫn định dạng tiếng Việt (50k, 50.000, 1,5tr, 50,000)
  */
 function parseAmount(val) {
-  if (typeof val === 'number') return Math.floor(val);
+  if (typeof val === 'number') return Number.isFinite(val) ? Math.floor(val) : 0;
   const str = String(val || '').trim().toLowerCase();
   const match = str.match(/^([\d.,]+)\s*([kmb]|tr|triệu|trieu|nghìn|nghin|ngàn|ngan|tỷ|ty)?$/i);
   if (!match) return Math.floor(Number(str) || 0);
-  let num = parseFloat(match[1].replace(/,/g, ''));
+  let numStr = match[1];
+  if (/^\d{1,3}(\.\d{3})+$/.test(numStr)) {
+    numStr = numStr.replace(/\./g, '');
+  } else if (/^\d{1,3}(,\d{3})+$/.test(numStr)) {
+    numStr = numStr.replace(/,/g, '');
+  } else if (/^\d+,\d+$/.test(numStr)) {
+    numStr = numStr.replace(',', '.');
+  } else {
+    numStr = numStr.replace(/,/g, '');
+  }
+  let num = parseFloat(numStr);
+  if (Number.isNaN(num)) return 0;
   const unit = match[2]?.toLowerCase();
   if (unit === 'k' || unit === 'nghìn' || unit === 'nghin' || unit === 'ngàn' || unit === 'ngan') num *= 1000;
   else if (unit === 'm' || unit === 'tr' || unit === 'triệu' || unit === 'trieu') num *= 1000000;
   else if (unit === 'b' || unit === 'tỷ' || unit === 'ty') num *= 1000000000;
   return Math.floor(num) || 0;
 }
+
+const GROUP_ONLY_TOOLS = new Set(['get_group_info', 'search_user', 'transfer_money', 'kick_member']);
 
 class ToolRegistry {
   constructor() {
@@ -92,9 +105,11 @@ class ToolRegistry {
   /**
    * Lấy danh sách schema định nghĩa công cụ để gửi tới LLM
    */
-  getDefinitions({ threadID, senderID }) {
+  getDefinitions({ threadID, senderID } = {}) {
+    const isInbox = Boolean(threadID && senderID && String(threadID) === String(senderID));
     const list = [];
     for (const tool of this.tools.values()) {
+      if (isInbox && GROUP_ONLY_TOOLS.has(tool.name)) continue;
       list.push({
         type: 'function',
         function: {
@@ -231,13 +246,7 @@ class ToolRegistry {
           'SELECT psid, name FROM messenger_users WHERE thread_id = ? AND name IS NOT NULL AND name != ""',
           [String(threadID)]
         );
-        let matches = matchUsersByName(allThreadUsers, query);
-        if (matches.length === 0) {
-          const allUsers = await execute(
-            'SELECT psid, name FROM messenger_users WHERE name IS NOT NULL AND name != "" GROUP BY psid'
-          );
-          matches = matchUsersByName(allUsers, query);
-        }
+        const matches = matchUsersByName(allThreadUsers, query);
         return {
           matches: matches.slice(0, 5)
         };
@@ -296,17 +305,41 @@ class ToolRegistry {
       }
     });
 
+    // Đăng ký sẵn Executor thực thi chuyển tiền khi người dùng bấm xác nhận (an toàn cả sau khi bot vừa restart)
+    confirmationManager.registerExecutor('transfer_money', async (record, confirmApi, confirmEvent) => {
+      const res = await economyTransferService.executeTransfer({
+        threadID: record.threadID,
+        senderID: record.userID,
+        targetID: record.payload.targetID,
+        amount: record.payload.amount,
+        targetName: record.payload.targetName
+      });
+
+      if (confirmApi && typeof confirmApi.sendMessage === 'function') {
+        confirmApi.sendMessage(
+          `✅ Giao dịch chuyển tiền hoàn tất!\n` +
+          `💸 Đã chuyển: ${Number(record.payload.amount).toLocaleString('vi-VN')} xu cho ${record.payload.targetName}\n` +
+          `💰 Số dư hiện tại của bạn: ${Number(res.newSenderBalance).toLocaleString('vi-VN')} xu`,
+          record.threadID,
+          undefined,
+          confirmEvent?.messageID
+        );
+      }
+
+      return res;
+    });
+
     // 6. Tool: Chuyển tiền (transfer_money) - Rủi ro cao, bắt buộc qua ConfirmationManager
     this.registerTool({
       name: 'transfer_money',
-      description: 'Chuyển tiền xu cho người dùng khác trong nhóm. Hãy gọi công cụ này khi người dùng muốn gửi, chuyển, tặng, bắn, chia sẻ tiền/xu cho bất kỳ ai. Hệ thống backend sẽ tự động kiểm tra số dư và kích hoạt xác nhận an toàn.',
+      description: 'Chuyển tiền xu cho thành viên khác trong nhóm (tự động kiểm tra số dư và gửi xác nhận).',
       riskLevel: RiskLevels.HIGH,
       requiresConfirmation: true,
       schema: {
         type: 'object',
         properties: {
-          recipient: { type: 'string', description: 'Tên hoặc UID của người nhận tiền (nếu người dùng tag ai đó, ưu tiên dùng UID hoặc tên của họ)' },
-          amount: { type: 'number', description: 'Số tiền xu cần chuyển (số nguyên dương). Quy đổi đơn vị tiếng Việt: k = nghìn (50k -> 50000), tr hoặc triệu hoặc m = TRIỆU (50tr hoặc 50m -> 50000000; CHÚ Ý QUAN TRỌNG: "tr" trong tiếng Việt là TRIỆU [thêm 6 số 0], TUYỆT ĐỐI KHÔNG NHẦM VỚI trillion), tỷ hoặc b = TỶ (50 tỷ -> 50000000000).' }
+          recipient: { type: 'string', description: 'UID hoặc tên người nhận (ưu tiên UID nếu có tag)' },
+          amount: { type: 'number', description: 'Số xu nguyên dương cần chuyển (k=1000, tr/triệu/m=1000000, tỷ/b=1000000000; chú ý "tr" là triệu, không phải trillion).' }
         },
         required: ['recipient', 'amount']
       },
@@ -384,6 +417,11 @@ class ToolRegistry {
             .replace(/^(cho|tới|qua|tang|tặng)\s+/i, '')
             .trim();
 
+          const selfPronouns = ['tui', 'tao', 'tôi', 'mình', 'minh', 'em', 'tớ', 'me', 'self', 'myself', 'user', 'bot'];
+          if (selfPronouns.includes(cleanName.toLowerCase())) {
+            throw new Error('Bot không thể tự in tiền để phát cho bạn, và bạn cũng không thể tự chuyển tiền cho chính mình.');
+          }
+
           const allThreadUsers = await execute(
             'SELECT psid, name FROM messenger_users WHERE thread_id = ? AND name IS NOT NULL AND name != ""',
             [sThreadID]
@@ -440,31 +478,7 @@ class ToolRegistry {
           throw new Error(val.message);
         }
 
-        // 3. Đăng ký Executor thực thi khi người dùng confirm
-        confirmationManager.registerExecutor('transfer_money', async (record, confirmApi, confirmEvent) => {
-          const res = await economyTransferService.executeTransfer({
-            threadID: record.threadID,
-            senderID: record.userID,
-            targetID: record.payload.targetID,
-            amount: record.payload.amount,
-            targetName: record.payload.targetName
-          });
-
-          if (confirmApi && typeof confirmApi.sendMessage === 'function') {
-            confirmApi.sendMessage(
-              `✅ Giao dịch chuyển tiền hoàn tất!\n` +
-              `💸 Đã chuyển: ${Number(record.payload.amount).toLocaleString('vi-VN')} xu cho ${record.payload.targetName}\n` +
-              `💰 Số dư hiện tại của bạn: ${Number(res.newSenderBalance).toLocaleString('vi-VN')} xu`,
-              record.threadID,
-              undefined,
-              confirmEvent?.messageID
-            );
-          }
-
-          return res;
-        });
-
-        // 4. Tạo yêu cầu xác nhận qua ConfirmationManager
+        // 3. Tạo yêu cầu xác nhận qua ConfirmationManager
         const taxAmount = val.taxAmount;
         const totalDebit = val.totalDebit;
         let promptText;
@@ -503,12 +517,98 @@ class ToolRegistry {
       }
     });
 
-    // 7. Tool: Kick thành viên ra khỏi nhóm (kick_member)
+    // Đăng ký sẵn Executor thực thi kick_member khi Quản trị viên xác nhận 2 bước (SEC-05: bảo toàn 100% ví/bank/tài sản/nợ)
+    confirmationManager.registerExecutor('kick_member', async (record, confirmApi, confirmEvent) => {
+      const sThreadID = String(record.threadID);
+      const sSenderID = String(record.userID);
+      const targetID = String(record.payload.targetID);
+      const targetName = String(record.payload.targetName || targetID);
+      const reason = String(record.payload.reason || '').trim();
+      const sBotID = String(record.payload.botID || global.botID || confirmApi?.getCurrentUserID?.() || '');
+
+      // Re-validate quyền hạn trực tiếp tại thời điểm xác nhận
+      const threadRows = await execute(
+        'SELECT is_group, admin_ids FROM thread_info_cache WHERE thread_id = ?',
+        [sThreadID]
+      );
+      if (!threadRows || threadRows.length === 0 || threadRows[0].is_group === 0) {
+        throw new Error('Nhóm chat không hợp lệ để thực hiện kick.');
+      }
+
+      let adminIds = [];
+      try {
+        const parsed = JSON.parse(threadRows[0].admin_ids || '[]');
+        if (Array.isArray(parsed)) {
+          adminIds = parsed.map(item => String(item?.id || item || '').trim()).filter(Boolean);
+        }
+      } catch (_) {}
+
+      const isBotAdmin = isAdminBot(sSenderID, confirmApi);
+      const isGroupAdmin = adminIds.includes(sSenderID);
+      let isRenter = false;
+      try {
+        const renterRows = await execute('SELECT renter_id FROM rented_groups WHERE thread_id = ?', [sThreadID]);
+        if (renterRows && renterRows.length > 0 && String(renterRows[0].renter_id) === sSenderID) {
+          isRenter = true;
+        }
+      } catch (_) {}
+
+      if (!isGroupAdmin && !isBotAdmin && !isRenter) {
+        throw new Error('Quyền Quản trị viên của bạn đã thay đổi, không thể thực hiện kick.');
+      }
+      if (!adminIds.includes(sBotID)) {
+        throw new Error('Bot hiện không còn quyền Quản trị viên trong nhóm.');
+      }
+      if (targetID === sBotID || targetID === sSenderID || isAdminBot(targetID, confirmApi) || adminIds.includes(targetID)) {
+        throw new Error(`Không thể kick ${targetName} do đối tượng thuộc diện bảo vệ (Admin/QTV/Bot).`);
+      }
+
+      const kickFn = confirmApi?.removeUserFromGroup || confirmApi?.removeParticipant || confirmApi?.removeUser;
+      if (typeof kickFn !== 'function') {
+        throw new Error('Hệ thống hiện tại không tìm thấy API xóa thành viên khỏi nhóm trên thư viện FCA.');
+      }
+
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const done = (err) => {
+          if (settled) return;
+          settled = true;
+          if (err) return reject(new Error('Lỗi từ Facebook khi xóa thành viên: ' + (err.message || err.error || err)));
+          resolve();
+        };
+        try {
+          const maybePromise = kickFn.call(confirmApi, targetID, sThreadID, done);
+          if (maybePromise && typeof maybePromise.then === 'function') {
+            maybePromise.then(() => done(null)).catch(done);
+          }
+        } catch (err) {
+          done(err);
+        }
+      });
+
+      // TUYỆT ĐỐI KHÔNG xóa bản ghi messenger_users, bank_accounts, bank_loans hay user_inventory (SEC-05)
+      const reasonMsg = reason ? `\n📌 Lý do: ${reason}` : '';
+      const successMsg = `👞 Đã kick thành viên ${targetName} (UID: ${targetID}) ra khỏi nhóm chat.${reasonMsg}`;
+
+      if (confirmApi && typeof confirmApi.sendMessage === 'function') {
+        confirmApi.sendMessage(successMsg, sThreadID, undefined, confirmEvent?.messageID);
+      }
+
+      return {
+        success: true,
+        kicked: true,
+        targetID,
+        targetName,
+        message: successMsg
+      };
+    });
+
+    // 7. Tool: Kick thành viên ra khỏi nhóm (kick_member) - Rủi ro cao, bắt buộc xác nhận 2 bước
     this.registerTool({
       name: 'kick_member',
-      description: 'Kick (xóa) một thành viên ra khỏi nhóm chat. Hãy gọi công cụ này khi người dùng yêu cầu kick, đuổi, xóa, sút ai đó ra khỏi nhóm. Quyền hạn của người yêu cầu và quyền QTV của bot sẽ được hệ thống kiểm tra trực tiếp từ cơ sở dữ liệu SQLite.',
-      riskLevel: RiskLevels.LOW,
-      requiresConfirmation: false,
+      description: 'Kick (xóa) một thành viên ra khỏi nhóm chat (yêu cầu QTV xác nhận 2 bước). Quyền hạn của người yêu cầu và quyền QTV của bot được kiểm tra trực tiếp từ SQLite.',
+      riskLevel: RiskLevels.HIGH,
+      requiresConfirmation: true,
       schema: {
         type: 'object',
         properties: {
@@ -548,8 +648,8 @@ class ToolRegistry {
         // Kiểm tra người thuê bot từ database
         let isRenter = false;
         try {
-          const renterRows = await execute('SELECT user_id FROM rented_groups WHERE thread_id = ?', [sThreadID]);
-          if (renterRows && renterRows.length > 0 && String(renterRows[0].user_id) === sSenderID) {
+          const renterRows = await execute('SELECT renter_id FROM rented_groups WHERE thread_id = ?', [sThreadID]);
+          if (renterRows && renterRows.length > 0 && String(renterRows[0].renter_id) === sSenderID) {
             isRenter = true;
           }
         } catch (_) {}
@@ -645,31 +745,42 @@ class ToolRegistry {
           throw new Error(`Không thể kick ${targetName} vì người này là Quản trị viên của nhóm.`);
         }
 
-        // 4. Thực thi Kick qua API Facebook
         const kickFn = api?.removeUserFromGroup || api?.removeParticipant || api?.removeUser;
         if (typeof kickFn !== 'function') {
           throw new Error('Hệ thống hiện tại không tìm thấy API xóa thành viên khỏi nhóm trên thư viện FCA.');
         }
 
-        await new Promise((resolve, reject) => {
-          kickFn.call(api, targetID, sThreadID, (err) => {
-            if (err) return reject(new Error('Lỗi từ Facebook khi xóa thành viên: ' + (err.message || err.error || err)));
-            resolve();
-          });
+        // 4. Gửi yêu cầu xác nhận 2 bước qua ConfirmationManager (SEC-05)
+        const reasonLine = args.reason ? `\n📌 Lý do: ${args.reason}` : '';
+        const promptText =
+          `⚠️ **XÁC NHẬN KICK THÀNH VIÊN**\n` +
+          `👤 Thành viên: ${targetName} (UID: ${targetID})${reasonLine}\n` +
+          `━━━━━━━━━━━━━\n` +
+          `👉 Hãy **Reply tin nhắn này** với nội dung: "Đồng ý" hoặc "Xác nhận" trong vòng 60 giây để thực hiện (hoặc "Hủy" để hủy bỏ).`;
+
+        const confReq = await confirmationManager.requestConfirmation({
+          threadID: sThreadID,
+          userID: sSenderID,
+          actionType: 'kick_member',
+          payload: {
+            targetID,
+            targetName,
+            reason: args.reason || '',
+            botID: sBotID
+          },
+          promptMessage: promptText,
+          api,
+          replyToMessageID: event?.messageID,
+          ttlSeconds: 60
         });
 
-        // 5. Cập nhật cơ sở dữ liệu: Xóa khỏi messenger_users
-        try {
-          await execute('DELETE FROM messenger_users WHERE thread_id = ? AND psid = ?', [sThreadID, targetID]);
-        } catch (_) {}
-
-        const reasonMsg = args.reason ? `\n📌 Lý do: ${args.reason}` : '';
         return {
-          success: true,
-          kicked: true,
+          requiresConfirmation: true,
+          status: 'PENDING_CONFIRMATION',
+          confirmId: confReq.confirmId,
           targetID,
           targetName,
-          message: `👞 Đã kick thành viên ${targetName} (UID: ${targetID}) ra khỏi nhóm chat.${reasonMsg}`
+          message: `Đã gửi yêu cầu xác nhận kick thành viên ${targetName} (UID: ${targetID}).`
         };
       }
     });

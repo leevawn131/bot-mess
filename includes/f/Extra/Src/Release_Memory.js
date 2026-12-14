@@ -40,9 +40,15 @@ class MemoryManager extends EventEmitter {
 
       if (this.smartReleaseEnabled) {
         this.memoryUsageHistory.push(memoryUsage);
+        while (this.memoryUsageHistory.length > 100) {
+          this.memoryUsageHistory.shift();
+        }
         this.smartRelease();
       }
     }, this.interval);
+    if (this.intervalId && typeof this.intervalId.unref === 'function') {
+      this.intervalId.unref();
+    }
   }
 
   stop() {
@@ -57,12 +63,10 @@ class MemoryManager extends EventEmitter {
   }
 
   releaseMemory(memoryUsage) {
-    if (global.gc) {
-      global.gc();
-    } else {
-      v8.setFlagsFromString('--expose_gc');
-      const vm = require('vm');
-      vm.runInNewContext('gc')();
+    if (typeof global.gc === 'function') {
+      try {
+        global.gc();
+      } catch (_) {}
     }
     this.emit('memoryReleased', memoryUsage);
   }
@@ -143,6 +147,9 @@ class MemoryManager extends EventEmitter {
       this.stopMemoryManager();
       this.startMemoryManager();
     }, interval);
+    if (this.autoStartInterval && typeof this.autoStartInterval.unref === 'function') {
+      this.autoStartInterval.unref();
+    }
   }
 
   stopMemoryManager() {

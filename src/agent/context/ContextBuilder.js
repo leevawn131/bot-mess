@@ -71,16 +71,21 @@ class ContextBuilder {
       logger.warn(`Lỗi tìm kiếm memory trong ContextBuilder: ${mErr.message}`);
     }
 
-    // 3. Tải lịch sử hội thoại gần đây (Short-term Conversation History)
+    // 3. Tải lịch sử hội thoại gần đây (Short-term Conversation History với Session Timeout 30 phút)
     let history = [];
     try {
       const maxTurns = options.maxHistoryTurns || 8;
-      const rawHistory = await conversationRepo.getRecentHistory(sBotID, sSenderID, maxTurns);
+      const maxAgeMs = options.maxHistoryAgeMs ?? (30 * 60 * 1000);
+      const rawHistory = await conversationRepo.getRecentHistory(sBotID, sSenderID, maxTurns, maxAgeMs, sThreadID);
       if (Array.isArray(rawHistory)) {
-        history = rawHistory.map(item => ({
-          role: item.role === 'user' ? 'user' : 'assistant',
-          content: String(item.content || '')
-        }));
+        const maxTurnChars = options.maxHistoryTurnChars || 600;
+        history = rawHistory.map(item => {
+          const text = String(item.content || '');
+          return {
+            role: item.role === 'user' ? 'user' : 'assistant',
+            content: text.length > maxTurnChars ? `${text.slice(0, maxTurnChars)}…` : text
+          };
+        });
       }
     } catch (hErr) {
       logger.warn(`Lỗi tải lịch sử hội thoại trong ContextBuilder: ${hErr.message}`);
@@ -93,9 +98,9 @@ class ContextBuilder {
         const rel = await relationshipService.load(sBotID, sSenderID);
         if (rel) {
           const affinity = rel.affinity ?? 50;
-          if (affinity >= 70) relationshipInfo = 'Mối quan hệ: Rất thân thiết, quý mến nhau.';
-          else if (affinity <= 30) relationshipInfo = 'Mối quan hệ: Hơi xa cách, cần lịch sự.';
-          else relationshipInfo = 'Mối quan hệ: Bạn bè bình thường.';
+          if (affinity >= 70) relationshipInfo = 'Mối quan hệ: Cạ cứng cực thân, tha hồ cà khịa mặn, thả miếng bựa 16+ và xưng hô thoải mái.';
+          else if (affinity <= 30) relationshipInfo = 'Mối quan hệ: Chưa thân lắm, vẫn vui tính cà khịa nhẹ cho tự nhiên nhưng đừng quá trớn.';
+          else relationshipInfo = 'Mối quan hệ: Bạn bè cùng hội trong nhóm, nói chuyện bựa vui, mặn mòi và bắt sóng nhanh.';
         }
       }
     } catch (_) {}
@@ -121,6 +126,18 @@ class ContextBuilder {
       }
     }
 
+    // 5.2 Ngữ cảnh tin nhắn đang được Reply (khi người dùng bấm Trả lời tin nhắn)
+    let replyContextSection = '';
+    if (event?.messageReply && event.messageReply.body) {
+      const rawReply = String(event.messageReply.body).trim();
+      const repliedBody = rawReply.length > 300 ? `${rawReply.slice(0, 300)}…` : rawReply;
+      const isRepliedToBot = String(event.messageReply.senderID) === sBotID;
+      replyContextSection = `[NGỮ CẢNH TIN NHẮN ĐANG ĐƯỢC TRẢ LỜI / REPLY]\n` +
+        `- Người gửi tin nhắn gốc: ${isRepliedToBot ? 'Bot (Chính bạn)' : 'Thành viên trong nhóm'}\n` +
+        `- Nội dung tin nhắn gốc: "${repliedBody}"\n` +
+        `*Lưu ý: Phản hồi đúng ngữ cảnh tin nhắn được reply bằng giọng bựa vui, cà khịa duyên dáng; nếu là kết quả minigame mà người dùng thả emoji/than thở thì khịa hoặc chia vui đúng theo kết quả ván đó, không gọi tool.*`;
+    }
+
     // 6. Ghép thành System Prompt hoàn chỉnh
     const memorySection = relevantMemories.length > 0
       ? `[KÝ ỨC VỀ NGƯỜI DÙNG HIỆN TẠI]\n${relevantMemories.map(m => `- ${m.content}`).join('\n')}`
@@ -141,6 +158,7 @@ class ContextBuilder {
       threadContext,
       userSection,
       mentionsSection,
+      replyContextSection,
       memorySection
     ].filter(Boolean).join('\n\n');
 
@@ -153,11 +171,12 @@ class ContextBuilder {
   }
 
   /**
-   * Lưu tin nhắn vào lịch sử hội thoại (Short-term)
+   * Lưu tin nhắn vào lịch sử hội thoại (Short-term, cô lập theo threadID)
    */
-  async recordConversation({ botID, senderID, role, content }) {
+  async recordConversation({ botID, threadID, senderID, role, content }) {
     try {
-      await conversationRepo.addMessage(String(botID), String(senderID), role, content);
+      const scopedThread = threadID !== undefined && threadID !== null ? String(threadID) : null;
+      await conversationRepo.addMessage(String(botID), String(senderID), role, content, scopedThread);
     } catch (err) {
       logger.warn(`Lỗi ghi lịch sử hội thoại: ${err.message}`);
     }

@@ -1,7 +1,7 @@
 const { checkCooldown } = require("../../utils/cooldown");
 const { getAdminBotUIDs } = require("../../utils/checkPermission");
 const { execute } = require("../../utils/database");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 async function resolveUserName(api, uid) {
   const id = String(uid || "").trim();

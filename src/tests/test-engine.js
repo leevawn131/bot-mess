@@ -8,18 +8,19 @@ async function runTests() {
     console.log('====================================================\n');
 
     try {
-        // 1. Initialize Engine & SQLite DB
-        console.log('[TEST 1] Initializing Engine & Database...');
-        await engine.init();
-        await db.run('DELETE FROM secrets');
-        await db.run('DELETE FROM memories');
-        await db.run('DELETE FROM conversation_history');
-        console.log('-> DB Connected and Schema Loaded successfully.\n');
-
-        // 2. Setup Test Characters & User
+        // 1. Initialize Engine & SQLite DB (CHỈ xóa dữ liệu test user_test_1001, tuyệt đối bảo vệ DB thật)
         const userUid = 'user_test_1001';
         const charA_Uid = '10008880001'; // Như Quỳnh
         const charB_Uid = '10008880002'; // Bảo Uyên
+
+        console.log('[TEST 1] Initializing Engine & Database...');
+        await engine.init();
+        await db.run('DELETE FROM secrets WHERE user_uid = ?', [userUid]);
+        await db.run('DELETE FROM memories WHERE user_uid = ?', [userUid]);
+        await db.run('DELETE FROM conversation_history WHERE user_uid = ?', [userUid]);
+        console.log('-> DB Connected and Schema Loaded successfully.\n');
+
+        // 2. Setup Test Characters & User
 
         console.log('[TEST 2] Creating Test Characters...');
         const charA = await CharacterService.update(charA_Uid, {

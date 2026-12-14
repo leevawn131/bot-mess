@@ -2,7 +2,7 @@ const { checkCooldown } = require("../../utils/cooldown");
 const { getAdminBotUIDs, toAdminIdList } = require("../../utils/checkPermission");
 const { getThreadInfoCached, clearThreadInfoCache } = require("../../utils/threadInfo");
 const axios = require("axios");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 function isNumericUid(value) {
   return /^\d{6,}$/.test(String(value || "").trim());

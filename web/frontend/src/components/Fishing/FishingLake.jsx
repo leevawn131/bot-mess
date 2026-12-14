@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useGame } from '../../context/GameContext';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../api/client';
@@ -13,9 +13,10 @@ import {
 } from 'lucide-react';
 
 export default function FishingLake({ onClose }) {
-    const { profile, updateBalance } = useGame();
+    const { profile, updateBalance, updateEnergy } = useGame();
     const { gameToken } = useAuth();
     const token = gameToken || localStorage.getItem('darkwin_game_session_token');
+    const castTimerRef = useRef(null);
 
     const [statusData, setStatusData] = useState(null);
     const [loadingStatus, setLoadingStatus] = useState(true);
@@ -41,6 +42,9 @@ export default function FishingLake({ onClose }) {
             if (res.success) {
                 setStatusData(res);
                 setCooldownLeft(res.cooldownSeconds || 0);
+                if (res.energy !== undefined) {
+                    updateEnergy(res.energy, res.maxEnergy);
+                }
             }
         } catch (err) {
             console.error('Lỗi tải trạng thái hồ câu:', err);
@@ -51,6 +55,9 @@ export default function FishingLake({ onClose }) {
 
     useEffect(() => {
         fetchStatus();
+        return () => {
+            if (castTimerRef.current) clearTimeout(castTimerRef.current);
+        };
     }, [token]);
 
     // Lắng nghe SSE real-time stream cho phòng hồ câu (Multiplayer Angler Dock)
@@ -167,12 +174,12 @@ export default function FishingLake({ onClose }) {
         }
 
         // Hiệu ứng phao giật và canh cá cắn câu trong 1.5s
-        setTimeout(async () => {
+        castTimerRef.current = setTimeout(async () => {
             try {
                 const res = await api.castFishing(token);
                 setCatchResult(res);
 
-                // Cập nhật lượt dùng
+                // Cập nhật lượt dùng & đồng bộ thanh thể lực Header
                 setStatusData(prev => ({
                     ...prev,
                     rod: res.rod,
@@ -180,6 +187,9 @@ export default function FishingLake({ onClose }) {
                     basketCount: (prev?.basketCount || 0) + (res.status === 'fish' || res.status === 'trash' ? 1 : 0),
                     energy: res.energy
                 }));
+                if (res.energy !== undefined) {
+                    updateEnergy(res.energy, statusData?.maxEnergy);
+                }
 
                 // Nếu vớt được rương báu -> cập nhật số dư
                 if (res.status === 'treasure' && res.goldBonus) {
@@ -190,7 +200,7 @@ export default function FishingLake({ onClose }) {
                 // Kích hoạt cooldown 45s
                 setCooldownLeft(45);
             } catch (err) {
-                const errData = err.response?.data || {};
+                const errData = err.data || err.response?.data || {};
                 setToastMsg(errData.message || err.message || 'Lỗi khi quăng cần câu.');
                 if (errData.status === 'missing_rod' || errData.status === 'missing_bait') {
                     setIsShopModalOpen(true);

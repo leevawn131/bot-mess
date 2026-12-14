@@ -2,7 +2,7 @@ const { execute, executeTransaction, getConnection } = require("../../utils/data
 const { checkCooldown } = require("../../utils/cooldown");
 const { recordAction } = require("../../utils/questSystem");
 const { consumeEnergy } = require("../../utils/energySystem");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 module.exports = {
   name: "lamviec",

@@ -1,10 +1,15 @@
-const { isAntitagallEnabled } = require("../utils/antitagallSettings");
-const { getThreadInfoCached } = require("../utils/threadInfo");
-const { checkCooldown } = require("../utils/cooldown");
+const path = require("path");
+const { isAntitagallEnabled } = require(path.resolve(__dirname, "../utils/antitagallSettings"));
+const { getThreadInfoCached } = require(path.resolve(__dirname, "../utils/threadInfo"));
+const { checkCooldown } = require(path.resolve(__dirname, "../utils/cooldown"));
 
 function suppressLeaveEvents(threadID, durationMs = 15000) {
+    const until = Date.now() + durationMs;
+    const tid = String(threadID);
     global.leaveEventSuppressByThread = global.leaveEventSuppressByThread || {};
-    global.leaveEventSuppressByThread[String(threadID)] = Date.now() + durationMs;
+    global.suppressLeaveMap = global.suppressLeaveMap || {};
+    global.leaveEventSuppressByThread[tid] = until;
+    global.suppressLeaveMap[tid] = until;
 }
 
 function getSenderName(threadInfo, senderID) {
@@ -101,10 +106,8 @@ module.exports = {
 
             // 6. Bot CÓ QUYỀN QTV -> Thực hiện kick người vi phạm ngay lập tức không cảnh báo
             try {
-                // Tắt tạm thời các sự kiện leave nếu có thể
-                if (global.leaveEventSuppressByThread) {
-                    global.leaveEventSuppressByThread[threadID] = Date.now() + 15000;
-                }
+                // Tắt tạm thời các sự kiện leave trong 15s khi bot kick
+                suppressLeaveEvents(threadID, 15000);
 
                 if (typeof api.removeUserFromGroup === "function") {
                     await api.removeUserFromGroup(senderID, threadID);

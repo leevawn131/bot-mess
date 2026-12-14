@@ -20,26 +20,27 @@ const MASCOT_KEYS = MASCOTS.map(m => m.key);
 
 // Bộ nhớ RAM quản lý các phòng cược Bầu Cua theo từng Thread ID
 const rooms = {};
+let baucuaHistoryCache = null;
+let baucuaWriteChain = Promise.resolve();
+
+function loadHistoryStore() {
+    if (baucuaHistoryCache) return baucuaHistoryCache;
+    try {
+        if (fs.existsSync(HISTORY_FILE)) {
+            baucuaHistoryCache = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8') || '{}');
+            return baucuaHistoryCache;
+        }
+    } catch (_) {}
+    baucuaHistoryCache = {};
+    return baucuaHistoryCache;
+}
 
 /**
- * Lưu lịch sử các kỳ Bầu Cua vào file JSON
+ * Lưu lịch sử các kỳ Bầu Cua vào RAM và ghi bất đồng bộ xuống file JSON
  */
 function recordHistory(threadID, entry) {
     try {
-        const dirPath = path.dirname(HISTORY_FILE);
-        if (!fs.existsSync(dirPath)) {
-            fs.mkdirSync(dirPath, { recursive: true });
-        }
-
-        let store = {};
-        if (fs.existsSync(HISTORY_FILE)) {
-            try {
-                store = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8') || '{}');
-            } catch (_) {
-                store = {};
-            }
-        }
-
+        const store = loadHistoryStore();
         const key = String(threadID);
         if (!Array.isArray(store[key])) {
             store[key] = [];
@@ -50,24 +51,37 @@ function recordHistory(threadID, entry) {
             store[key] = store[key].slice(-MAX_HISTORY_PER_THREAD);
         }
 
-        fs.writeFileSync(HISTORY_FILE, JSON.stringify(store, null, 2), 'utf8');
+        const serialized = JSON.stringify(store, null, 2);
+        baucuaWriteChain = baucuaWriteChain.then(async () => {
+            await fs.promises.mkdir(path.dirname(HISTORY_FILE), { recursive: true });
+            await fs.promises.writeFile(HISTORY_FILE, serialized, 'utf8');
+        }).catch((err) => {
+            console.error('[BauCua Room] Không thể ghi file lịch sử:', err.message);
+        });
     } catch (err) {
         console.error('[BauCua Room] Không thể ghi file lịch sử:', err.message);
     }
 }
 
 /**
- * Lấy lịch sử các kỳ Bầu Cua
+ * Lấy lịch sử các kỳ Bầu Cua từ RAM cache
  */
 function getHistory(threadID, limit = 20) {
     try {
-        if (!fs.existsSync(HISTORY_FILE)) return [];
-        const raw = fs.readFileSync(HISTORY_FILE, 'utf8');
-        const store = JSON.parse(raw || '{}');
+        const store = loadHistoryStore();
         const history = Array.isArray(store[String(threadID)]) ? store[String(threadID)] : [];
         return history.slice(-limit);
     } catch (_) {
         return [];
+    }
+}
+
+function ensureRoomTimer(room) {
+    if (!room.timer) {
+        room.timer = setInterval(() => {
+            handleRoomTick(room);
+        }, 1000);
+        if (typeof room.timer.unref === 'function') room.timer.unref();
     }
 }
 
@@ -90,6 +104,7 @@ function getOrCreateRoom(threadID) {
         dice_indices: [0, 1, 2], // 3 chỉ số linh vật 0-5
         dice_keys: ['bau', 'cua', 'tom'],
         dice_icons: ['🍐', '🦀', '🦐'],
+        isResolving: false,
         lastRoundResult: null,
         chatBuffer: [
             {
@@ -103,11 +118,7 @@ function getOrCreateRoom(threadID) {
         timer: null
     };
 
-    // Khởi động vòng lặp ticker 1 giây
-    room.timer = setInterval(() => {
-        handleRoomTick(room);
-    }, 1000);
-
+    ensureRoomTimer(room);
     rooms[cleanThreadId] = room;
     return room;
 }
@@ -159,6 +170,7 @@ async function handleRoomTick(room) {
 
     // 2. Pha Lắc Bát Đĩa (ROLLING)
     if (room.phase === 'ROLLING') {
+        if (room.isResolving) return;
         broadcast(room, 'tick', {
             phase: room.phase,
             timeLeft: room.timeLeft,
@@ -166,8 +178,13 @@ async function handleRoomTick(room) {
         });
 
         if (room.timeLeft <= 0) {
-            // Quyết toán kết quả & trả thưởng
-            await resolveRound(room);
+            // Quyết toán kết quả & trả thưởng (có cờ chống gọi đúp khi DB bận > 1s)
+            room.isResolving = true;
+            try {
+                await resolveRound(room);
+            } finally {
+                room.isResolving = false;
+            }
         }
         return;
     }
@@ -188,6 +205,12 @@ async function handleRoomTick(room) {
             room.sessionID = Date.now().toString().slice(-6);
             room.bets = [];
             room.totalPerMascot = { bau: 0, cua: 0, tom: 0, ca: 0, ga: 0, nai: 0 };
+
+            if (room.clients.size === 0) {
+                clearInterval(room.timer);
+                room.timer = null;
+                return;
+            }
 
             broadcast(room, 'new_round', {
                 sessionID: room.sessionID,
@@ -366,6 +389,7 @@ async function resolveRound(room) {
  */
 async function placeBet(threadID, { psid, name, hasVip, bets }) {
     const room = getOrCreateRoom(threadID);
+    ensureRoomTimer(room);
 
     if (room.phase !== 'WAITING_BETS') {
         const err = new Error('Phiên cược đã khóa! Vui lòng chờ phiên tiếp theo.');
@@ -474,6 +498,7 @@ async function placeBet(threadID, { psid, name, hasVip, bets }) {
  */
 function registerSSEClient(threadID, req, res, user = null) {
     const room = getOrCreateRoom(threadID);
+    ensureRoomTimer(room);
 
     // Thiết lập headers chuẩn cho Server-Sent Events
     res.writeHead(200, {
@@ -519,13 +544,15 @@ function registerSSEClient(threadID, req, res, user = null) {
  */
 function addChatMessage(threadID, { psid, name, hasVip, message, isSystem = false }) {
     const room = getOrCreateRoom(threadID);
+    const cleanMsg = String(message || '').trim().slice(0, 200);
+    if (!cleanMsg) return null;
 
     const chatItem = {
         id: 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-        psid: String(psid),
+        psid: psid ? String(psid) : null,
         name: name || 'Chiến Binh',
         hasVip: Boolean(hasVip),
-        message: String(message).slice(0, 150),
+        message: cleanMsg,
         isSystem: Boolean(isSystem),
         createdAt: Date.now()
     };
@@ -547,6 +574,19 @@ function getChatHistory(threadID) {
     return room.chatBuffer;
 }
 
+function shutdownAllRooms() {
+    for (const room of Object.values(rooms)) {
+        if (room.timer) {
+            clearInterval(room.timer);
+            room.timer = null;
+        }
+        for (const clientRes of room.clients) {
+            try { clientRes.end(); } catch (_) {}
+        }
+        room.clients.clear();
+    }
+}
+
 module.exports = {
     MASCOTS,
     MASCOT_KEYS,
@@ -555,5 +595,6 @@ module.exports = {
     registerSSEClient,
     addChatMessage,
     getChatHistory,
-    getHistory
+    getHistory,
+    shutdownAllRooms
 };

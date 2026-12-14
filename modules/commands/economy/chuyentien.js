@@ -1,6 +1,6 @@
 const { checkCooldown } = require("../../utils/cooldown");
 const tienCommand = require("./tien");
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 module.exports = {
   name: "chuyentien",

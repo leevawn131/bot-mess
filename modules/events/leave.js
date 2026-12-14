@@ -1,8 +1,10 @@
-const { addLeaveHistoryEntry } = require("../utils/leaveHistory");
-const { isAntioutEnabled } = require("../utils/antioutSettings");
-const { getThreadInfoCached, clearThreadInfoCache } = require("../utils/threadInfo");
+const path = require("path");
+const { addLeaveHistoryEntry } = require(path.resolve(__dirname, "../utils/leaveHistory"));
+const { isAntioutEnabled } = require(path.resolve(__dirname, "../utils/antioutSettings"));
+const { getThreadInfoCached, clearThreadInfoCache } = require(path.resolve(__dirname, "../utils/threadInfo"));
 
 const suppressMap = global.suppressLeaveMap = global.suppressLeaveMap || {};
+global.leaveEventSuppressByThread = global.leaveEventSuppressByThread || suppressMap;
 
 async function wait(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -82,10 +84,15 @@ module.exports = {
                 } catch (err) {}
                 return;
             }
-            const suppressUntil = Number(suppressMap[String(threadID)] || 0);
+            const tidKey = String(threadID);
+            const suppressUntil = Math.max(
+                Number(suppressMap[tidKey] || 0),
+                Number(global.leaveEventSuppressByThread?.[tidKey] || 0)
+            );
             const shouldSuppressMessage = suppressUntil && now < suppressUntil;
             if (suppressUntil && now >= suppressUntil) {
-                delete suppressMap[String(threadID)];
+                delete suppressMap[tidKey];
+                if (global.leaveEventSuppressByThread) delete global.leaveEventSuppressByThread[tidKey];
             }
 
             // --- LOGIC TÁCH TÊN (DÙNG LAST INDEX OF) ---

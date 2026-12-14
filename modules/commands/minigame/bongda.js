@@ -9,16 +9,48 @@ const LIVE_BET_MAX_MINUTE = 80;
 // Thuế nhà cái khi thắng cược (5% trên lợi nhuận)
 const TAX_RATE = 0.05;
 
-// Các giải đấu bóng đá thực tế từ ESPN
+// Các giải đấu bóng đá thực tế từ ESPN (SEC-06: Chỉ sử dụng dữ liệu trận đấu thực tế 100%)
 const LEAGUE_IDS = ["eng.1", "uefa.champions", "fifa.world", "esp.1", "ita.1", "ger.1", "fra.1"];
 
-// Danh sách đội bóng và giải đấu giả lập làm Fallback (nếu không có mạng)
-const MOCK_LEAGUES = ["PREMIER LEAGUE", "WORLD CUP", "UEFA CHAMPIONS LEAGUE", "LA LIGA"];
-const MOCK_TEAMS = [
-  "Manchester City", "Real Madrid", "Liverpool", "Arsenal", "Bayern Munich",
-  "PSG", "Barcelona", "Manchester United", "Chelsea", "Juventus",
-  "Argentina", "Brazil", "Pháp", "Anh", "Đức", "Tây Ban Nha", "Bồ Đào Nha", "Ý", "Việt Nam", "Thái Lan"
-];
+/**
+ * Trích xuất đội ghi bàn mở tỉ số thực tế từ sự kiện trận đấu ESPN.
+ * Tuyệt đối KHÔNG dùng Math.random() đoán mò khi không có dữ liệu bàn thắng chi tiết (SEC-06).
+ */
+function resolveRealFirstScorer(comp, homeComp, awayComp, resultHome, resultAway, extraKeyEvents = []) {
+  if (resultHome === 0 && resultAway === 0) return "none";
+  if (resultHome > 0 && resultAway === 0) return "home";
+  if (resultHome === 0 && resultAway > 0) return "away";
+
+  const homeTeamId = String(homeComp?.team?.id || "");
+  const awayTeamId = String(awayComp?.team?.id || "");
+  const rawEvents = [
+    ...(Array.isArray(comp?.details) ? comp.details : []),
+    ...(Array.isArray(extraKeyEvents) ? extraKeyEvents : [])
+  ];
+
+  const scoringEvents = rawEvents
+    .filter(ev => {
+      if (!ev || typeof ev !== "object") return false;
+      if (ev.scoringPlay === true) return true;
+      const typeText = String(ev.type?.text || "");
+      return /\bgoal\b|penalty\s*-\s*scored/i.test(typeText) && !/miss|saved|offside|disallowed/i.test(typeText);
+    })
+    .map((ev, idx) => {
+      const clockVal = Number(ev.clock?.value);
+      const dispNum = parseFloat(String(ev.clock?.displayValue || "").replace(/[^0-9.]/g, ""));
+      const sortClock = Number.isFinite(clockVal) ? clockVal : (Number.isFinite(dispNum) ? dispNum * 60 : 999999 + idx);
+      return { ev, sortClock, idx };
+    })
+    .sort((a, b) => a.sortClock - b.sortClock || a.idx - b.idx);
+
+  if (scoringEvents.length > 0) {
+    const firstTeamId = String(scoringEvents[0].ev.team?.id || "");
+    if (firstTeamId && firstTeamId === homeTeamId) return "home";
+    if (firstTeamId && firstTeamId === awayTeamId) return "away";
+  }
+
+  return "unknown";
+}
 
 // Hàm chuyển đổi American Odds sang Decimal Odds
 function americanToDecimal(americanStr) {
@@ -229,166 +261,8 @@ function getOptionName(optionNum, homeTeam, awayTeam, handicapVal, ouVal) {
   }
 }
 
-// Hàm điều chỉnh Odds động dựa trên Tỉ số và Phút (dành cho giả lập Live Match)
-function calculateLiveOdds(baseOdds, homeScore, awayScore, elapsedMinutes, option) {
-  const timeFactor = elapsedMinutes / 90;
-  const goalDiff = homeScore - awayScore;
-
-  switch (option) {
-    // 1X2
-    case 1:
-      if (goalDiff > 0) return Math.max(1.01, +(1.40 - timeFactor * 0.39).toFixed(2));
-      if (goalDiff < 0) return +(baseOdds * (1 + timeFactor * 5)).toFixed(2);
-      return +(baseOdds * (1 + timeFactor * 1.5)).toFixed(2);
-    case 2:
-      if (goalDiff === 0) return Math.max(1.05, +(3.00 - timeFactor * 1.95).toFixed(2));
-      return +(baseOdds * (1 + timeFactor * 4)).toFixed(2);
-    case 3:
-      if (goalDiff < 0) return Math.max(1.01, +(1.40 - timeFactor * 0.39).toFixed(2));
-      if (goalDiff > 0) return +(baseOdds * (1 + timeFactor * 5)).toFixed(2);
-      return +(baseOdds * (1 + timeFactor * 1.5)).toFixed(2);
-
-    // Over/Under 2.5
-    case 6:
-      const totalGoals = homeScore + awayScore;
-      if (totalGoals >= 3) return 1.01;
-      return +(baseOdds * (1 + timeFactor * 8)).toFixed(2);
-    case 7:
-      const total = homeScore + awayScore;
-      if (total >= 3) return 99.0;
-      return Math.max(1.01, +(1.80 - timeFactor * 0.79).toFixed(2));
-
-    default:
-      return baseOdds;
-  }
-}
-
-// Hàm Fallback tự sinh trận đấu giả lập (nếu offline hoặc API lỗi)
-async function generateMockMatches(count = 3) {
-  const now = new Date();
-  for (let i = 0; i < count; i++) {
-    const league = MOCK_LEAGUES[Math.floor(Math.random() * MOCK_LEAGUES.length)];
-    let home = MOCK_TEAMS[Math.floor(Math.random() * MOCK_TEAMS.length)];
-    let away = MOCK_TEAMS[Math.floor(Math.random() * MOCK_TEAMS.length)];
-    while (home === away) {
-      away = MOCK_TEAMS[Math.floor(Math.random() * MOCK_TEAMS.length)];
-    }
-
-    let startMinutes = 30;
-    let status = "open";
-    let liveClock = null;
-    let resultHome = null;
-    let resultAway = null;
-
-    if (i === 0) {
-      startMinutes = -10;
-      status = "live";
-      liveClock = "10'";
-      resultHome = 0;
-      resultAway = 0;
-    } else if (i === 2) {
-      startMinutes = 120;
-    }
-    const matchTime = new Date(now.getTime() + startMinutes * 60 * 1000);
-
-    const handicapOptions = [-1.5, -1.25, -1.0, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5];
-    const handicap = handicapOptions[Math.floor(Math.random() * handicapOptions.length)];
-    
-    const ouOptions = [1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.25, 3.5];
-    const ou = ouOptions[Math.floor(Math.random() * ouOptions.length)];
-
-    const odds_1 = +(1.40 + Math.random() * 1.5).toFixed(2);
-    const odds_3 = +(1.40 + Math.random() * 2.5).toFixed(2);
-    const odds_2 = +(3.00 + Math.random() * 1.5).toFixed(2);
-
-    const odds_4 = +(1.80 + Math.random() * 0.25).toFixed(2);
-    const odds_5 = +(1.80 + Math.random() * 0.25).toFixed(2);
-
-    const odds_6 = +(1.80 + Math.random() * 0.25).toFixed(2);
-    const odds_7 = +(1.80 + Math.random() * 0.25).toFixed(2);
-
-    const odds_8 = +(1.50 + Math.random() * 1.0).toFixed(2);
-    const odds_9 = +(6.00 + Math.random() * 6.0).toFixed(2);
-    const odds_10 = +(1.80 + Math.random() * 1.2).toFixed(2);
-
-    const odds_11 = +(6.00 + Math.random() * 4).toFixed(2);
-    const odds_12 = +(8.00 + Math.random() * 6).toFixed(2);
-    const odds_13 = +(7.50 + Math.random() * 5).toFixed(2);
-    const odds_14 = +(7.00 + Math.random() * 7).toFixed(2);
-    const odds_15 = +(5.50 + Math.random() * 4).toFixed(2);
-    const odds_16 = +(7.00 + Math.random() * 5).toFixed(2);
-    const odds_17 = +(9.00 + Math.random() * 8).toFixed(2);
-    const odds_18 = +(8.50 + Math.random() * 7).toFixed(2);
-    const odds_19 = 5.0;
-
-    const pad = (n) => String(n).padStart(2, "0");
-    const timeStr = `${matchTime.getFullYear()}-${pad(matchTime.getMonth() + 1)}-${pad(matchTime.getDate())} ${pad(matchTime.getHours())}:${pad(matchTime.getMinutes())}:${pad(matchTime.getSeconds())}`;
-
-    const extId = `mock_${Date.now()}_${i}`;
-
-    await execute(`
-      INSERT INTO bet_matches (
-        external_id, league, home_team, away_team, match_time, status, result_home, result_away, live_clock, handicap, ou,
-        odds_1, odds_2, odds_3, odds_4, odds_5, odds_6, odds_7, odds_8, odds_9, odds_10,
-        odds_11, odds_12, odds_13, odds_14, odds_15, odds_16, odds_17, odds_18, odds_19
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [
-      extId, league, home, away, timeStr, status, resultHome, resultAway, liveClock, handicap, ou,
-      odds_1, odds_2, odds_3, odds_4, odds_5, odds_6, odds_7, odds_8, odds_9, odds_10,
-      odds_11, odds_12, odds_13, odds_14, odds_15, odds_16, odds_17, odds_18, odds_19
-    ]);
-  }
-}
-
-// Giả lập cập nhật tiến trình của trận giả lập (Tăng phút, ghi bàn, cập nhật odds)
-async function updateMockMatchesLive(api) {
-  const matches = await execute("SELECT * FROM bet_matches WHERE external_id LIKE 'mock_%' AND status IN ('open', 'live')");
-  const now = new Date();
-
-  for (const match of matches) {
-    const matchDate = new Date(match.match_time);
-    const timeElapsedMs = now.getTime() - matchDate.getTime();
-    const elapsedMinutes = Math.floor(timeElapsedMs / (60 * 1000));
-
-    if (elapsedMinutes >= 90) {
-      const finalHome = match.result_home !== null ? match.result_home : Math.floor(Math.random() * 3);
-      const finalAway = match.result_away !== null ? match.result_away : Math.floor(Math.random() * 3);
-      let firstScorer = "none";
-      if (finalHome > 0 || finalAway > 0) {
-        firstScorer = Math.random() > 0.5 ? "home" : "away";
-      }
-      await settleMatch(api, match, finalHome, finalAway, firstScorer);
-      console.log(`[Cá độ Fallback] Đã tự động kết thúc trận đấu giả lập ID: ${match.id} (Tỉ số: ${finalHome}-${finalAway}).`);
-    } 
-    else if (elapsedMinutes >= 0) {
-      const currentHome = match.result_home !== null ? match.result_home : 0;
-      const currentAway = match.result_away !== null ? match.result_away : 0;
-      
-      let nextHome = currentHome;
-      let nextAway = currentAway;
-
-      if (Math.random() < 0.06) nextHome++;
-      if (Math.random() < 0.06) nextAway++;
-
-      const newClock = `${elapsedMinutes}'`;
-      const isPastLimit = elapsedMinutes > LIVE_BET_MAX_MINUTE;
-      const nextStatus = isPastLimit ? "closed" : "live";
-
-      const odds_1 = calculateLiveOdds(match.odds_1, nextHome, nextAway, elapsedMinutes, 1);
-      const odds_2 = calculateLiveOdds(match.odds_2, nextHome, nextAway, elapsedMinutes, 2);
-      const odds_3 = calculateLiveOdds(match.odds_3, nextHome, nextAway, elapsedMinutes, 3);
-      const odds_6 = calculateLiveOdds(match.odds_6, nextHome, nextAway, elapsedMinutes, 6);
-      const odds_7 = calculateLiveOdds(match.odds_7, nextHome, nextAway, elapsedMinutes, 7);
-
-      await execute(`
-        UPDATE bet_matches 
-        SET status = ?, result_home = ?, result_away = ?, live_clock = ?,
-            odds_1 = ?, odds_2 = ?, odds_3 = ?, odds_6 = ?, odds_7 = ?
-        WHERE id = ?
-      `, [nextStatus, nextHome, nextAway, newClock, odds_1, odds_2, odds_3, odds_6, odds_7, match.id]);
-    }
-  }
-}
+// [SEC-06] Đã gỡ bỏ hoàn toàn generateMockMatches và updateMockMatchesLive theo quy tắc No Fake Data.
+// Chỉ đồng bộ, nhận cược và thanh toán trên các trận đấu thực tế từ ESPN API.
 
 // Tự động kiểm tra và quyết toán kết quả các trận đấu cũ đang bị kẹt trạng thái open/live
 async function syncPastMatches(api) {
@@ -460,15 +334,7 @@ async function syncPastMatches(api) {
         const resultAway = parseInt(awayComp.score);
 
         if (!isNaN(resultHome) && !isNaN(resultAway)) {
-          let firstScorer = "none";
-          if (resultHome > 0 && resultAway === 0) {
-            firstScorer = "home";
-          } else if (resultHome === 0 && resultAway > 0) {
-            firstScorer = "away";
-          } else if (resultHome > 0 && resultAway > 0) {
-            firstScorer = Math.random() > 0.5 ? "home" : "away";
-          }
-
+          const firstScorer = resolveRealFirstScorer(comp, homeComp, awayComp, resultHome, resultAway, data?.keyEvents);
           await settleMatch(api, match, resultHome, resultAway, firstScorer);
           console.log(`[Cá độ Tự động Dọn dẹp] Đã settle thành công trận đấu cũ bị kẹt ID: ${match.id} (${match.home_team} vs ${match.away_team})`);
         }
@@ -483,10 +349,7 @@ async function syncPastMatches(api) {
 async function syncRealMatches(api) {
   const now = new Date();
 
-  // Chạy giả lập live cho các trận mock trước
-  await updateMockMatchesLive(api);
-
-  // Tự động kiểm tra và dọn dẹp/quyết toán các trận đấu trong quá khứ bị kẹt
+  // Tự động kiểm tra và dọn dẹp/quyết toán các trận đấu thực tế trong quá khứ bị kẹt
   try {
     await syncPastMatches(api);
   } catch (err) {
@@ -654,15 +517,7 @@ async function syncRealMatches(api) {
               const resultAway = parseInt(awayComp.score);
 
               if (!isNaN(resultHome) && !isNaN(resultAway)) {
-                let firstScorer = "none";
-                if (resultHome > 0 && resultAway === 0) {
-                  firstScorer = "home";
-                } else if (resultHome === 0 && resultAway > 0) {
-                  firstScorer = "away";
-                } else if (resultHome > 0 && resultAway > 0) {
-                  firstScorer = Math.random() > 0.5 ? "home" : "away";
-                }
-
+                const firstScorer = resolveRealFirstScorer(competition, homeComp, awayComp, resultHome, resultAway);
                 await settleMatch(api, existing, resultHome, resultAway, firstScorer);
                 console.log(`[Cá độ] Đã kết thúc và trả thưởng trận đấu ID: ${existing.id} (${homeTeam} ${resultHome}-${resultAway} ${awayTeam}).`);
               }
@@ -673,13 +528,6 @@ async function syncRealMatches(api) {
     } catch (e) {
       console.error(`[Cá độ] Lỗi đồng bộ giải đấu ${leagueId}:`, e.message);
     }
-  }
-
-  // FALLBACK LOGIC
-  const activeMatches = await execute("SELECT COUNT(*) as count FROM bet_matches WHERE status IN ('open', 'live')");
-  if (activeMatches && activeMatches[0] && activeMatches[0].count === 0) {
-    console.log("[Cá độ Fallback] Không có trận đấu thực tế nào đang mở cược. Tiến hành sinh trận giả lập...");
-    await generateMockMatches(3);
   }
 }
 
@@ -787,10 +635,14 @@ function calculateBetOutcome(option, resultHome, resultAway, firstScorer, handic
       return "lost";
     }
 
-    // First Scorer
-    case 8: return firstScorer === "home" ? "won" : "lost";
+    // First Scorer (SEC-06: Hoàn tiền kèo ghi bàn đầu nếu thiếu chi tiết sự kiện thực tế từ API)
+    case 8:
+      if (resultHome > 0 && resultAway > 0 && (!firstScorer || firstScorer === "unknown")) return "refunded";
+      return firstScorer === "home" ? "won" : "lost";
     case 9: return resultHome === 0 && resultAway === 0 ? "won" : "lost";
-    case 10: return firstScorer === "away" ? "won" : "lost";
+    case 10:
+      if (resultHome > 0 && resultAway > 0 && (!firstScorer || firstScorer === "unknown")) return "refunded";
+      return firstScorer === "away" ? "won" : "lost";
 
     // Correct Scores
     case 11: return resultHome === 1 && resultAway === 0 ? "won" : "lost";
@@ -820,6 +672,9 @@ function calculateBetOutcome(option, resultHome, resultAway, firstScorer, handic
 
 // Settle Match Transaction
 async function settleMatch(api, match, resultHome, resultAway, firstScorer) {
+  if (String(match?.external_id || "").startsWith("mock_")) {
+    throw new Error("Từ chối thanh toán trận đấu giả lập theo quy tắc No Fake Data (SEC-06).");
+  }
   await execute(`
     UPDATE bet_matches 
     SET status = 'finished', result_home = ?, result_away = ?, first_scorer = ?
@@ -1160,6 +1015,9 @@ ${achievements.length > 0 ? achievements.map(a => `• ${a}`).join("\n") : "• 
         if (matches.length === 0) return api.sendMessage("❌ Không tìm thấy trận đấu hợp lệ hoặc trận đấu đã thanh toán rồi.", threadID, messageID);
 
         const match = matches[0];
+    if (String(match.external_id || "").startsWith("mock_")) {
+      return api.sendMessage("❌ Trận đấu giả lập không hợp lệ để xử lý cược theo quy định hệ thống!", threadID, messageID);
+    }
         const scores = scoreStr.split("-").map(Number);
         if (isNaN(scores[0]) || isNaN(scores[1])) return api.sendMessage("⚠️ Tỉ số không hợp lệ.", threadID, messageID);
 
@@ -1212,36 +1070,36 @@ Ví dụ: "1 50k" hoặc "6 all" hoặc "4 half"
       if (!isNaN(targetId)) {
         matches = await execute(`
           SELECT * FROM bet_matches 
-          WHERE id = ?
+          WHERE id = ? AND (external_id IS NULL OR external_id NOT LIKE 'mock_%')
         `, [targetId]);
         if (!matches || matches.length === 0) {
-          return api.sendMessage(`❌ Không tìm thấy trận đấu nào có ID: ${targetId}`, threadID, messageID);
+          return api.sendMessage(`❌ Không tìm thấy trận đấu thực tế nào có ID: ${targetId}`, threadID, messageID);
         }
       } else if (firstArg === "all") {
         matches = await execute(`
           SELECT * FROM bet_matches 
-          WHERE status IN ('open', 'live') 
+          WHERE status IN ('open', 'live') AND (external_id IS NULL OR external_id NOT LIKE 'mock_%')
           ORDER BY CASE WHEN status = 'live' THEN 0 ELSE 1 END, match_time ASC 
           LIMIT 10
         `);
         if (!matches || matches.length === 0) {
-          return api.sendMessage("⚽ Hiện tại không có trận đấu nào đang mở cược. Vui lòng quay lại sau!", threadID, messageID);
+          return api.sendMessage("⚽ Hiện tại không có trận đấu thực tế nào đang mở cược từ ESPN. Vui lòng quay lại sau!", threadID, messageID);
         }
       } else if (firstArg === "live") {
         matches = await execute(`
           SELECT * FROM bet_matches 
-          WHERE status = 'live'
+          WHERE status = 'live' AND (external_id IS NULL OR external_id NOT LIKE 'mock_%')
           ORDER BY match_time ASC 
           LIMIT 10
         `);
         if (!matches || matches.length === 0) {
-          return api.sendMessage("⚽ Hiện tại không có trận đấu nào đang diễn ra Live để cược rung!", threadID, messageID);
+          return api.sendMessage("⚽ Hiện tại không có trận đấu thực tế nào đang diễn ra Live để cược rung!", threadID, messageID);
         }
       } else {
         const queryTerm = getLeagueSearchQuery(args[0]);
         matches = await execute(`
           SELECT * FROM bet_matches 
-          WHERE status IN ('open', 'live') AND league LIKE ?
+          WHERE status IN ('open', 'live') AND league LIKE ? AND (external_id IS NULL OR external_id NOT LIKE 'mock_%')
           ORDER BY CASE WHEN status = 'live' THEN 0 ELSE 1 END, match_time ASC 
           LIMIT 10
         `, [queryTerm]);
@@ -1298,6 +1156,9 @@ Ví dụ: "1 50k" hoặc "6 all" hoặc "4 half"
     if (matches.length === 0) return api.sendMessage("❌ Trận đấu này không tồn tại.", threadID, messageID);
     
     const match = matches[0];
+    if (String(match.external_id || "").startsWith("mock_")) {
+      return api.sendMessage("❌ Trận đấu giả lập không hợp lệ để xử lý cược theo quy định hệ thống!", threadID, messageID);
+    }
 
     // XỬ LÝ HỦY VÉ CƯỢC
     if (cleanBody.toLowerCase() === "hủy" || cleanBody.toLowerCase() === "cancel") {

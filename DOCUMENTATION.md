@@ -1,6 +1,6 @@
-# 📖 Tài Liệu Kỹ Thuật Hệ Thống Messenger Bot (DarkWin Architecture)
+# 📖 Tài Liệu Kỹ Thuật Hệ Thống Messenger Bot & Web Game (DarkWin Architecture)
 
-Tài liệu này cung cấp chi tiết kỹ thuật chuyên sâu về kiến trúc luồng sự kiện, cơ sở dữ liệu SQLite3, hệ thống AI Social Engine (`src/`), hệ thống tính cấp độ (Level/EXP), cơ chế Hot-Reloading, phân quyền và hướng dẫn phát triển module cho dự án **Messenger Bot**.
+Tài liệu này cung cấp chi tiết kỹ thuật chuyên sâu về kiến trúc Master-Worker đa cụm (Multi-Cluster), cơ sở dữ liệu SQLite3 WAL, hệ thống AI Agent Engine (`src/agent/`), phân hệ Web Game (`web/`), hệ thống tính cấp độ (Level/EXP), cơ chế Hot-Reloading, phân quyền và hướng dẫn phát triển module cho dự án **Messenger Bot**.
 
 ---
 
@@ -9,7 +9,7 @@ Tài liệu này cung cấp chi tiết kỹ thuật chuyên sâu về kiến tr�
 1. [Kiến Trúc Tổng Thể & Luồng Xử Lý Sự Kiện](#1-kiến-trúc-tổng-thể--luồng-xử-lý-sự-kiện)
 2. [Cấu Trúc Thư Mục & Phân Hệ](#2-cấu-trúc-thư-mục--phân-hệ)
 3. [Cơ Sở Dữ Liệu SQLite & Quản Trị Dữ Liệu (/runtime)](#3-cơ-sở-dữ-liệu-sqlite--quản-trị-dữ-liệu-runtime)
-4. [Hệ Thống AI Social Engine (src/)](#4-hệ-thống-ai-social-engine-src)
+4. [Hệ Thống AI Agent Engine (src/agent/)](#4-hệ-thống-ai-agent-engine-srcagent)
 5. [Hệ Thống Tính Cấp Độ & Danh Hiệu (LevelSystem)](#5-hệ-thống-tính-cấp-độ--danh-hiệu-levelsystem)
 6. [Hệ Thống Phân Quyền & Quản Lý Nhóm](#6-hệ-thống-phân-quyền--quản-lý-nhóm)
 7. [Lập Lịch Tự Động (Autosend & Mode Scheduler)](#7-lập-lịch-tự-động-autosend--mode-scheduler)
@@ -20,134 +20,119 @@ Tài liệu này cung cấp chi tiết kỹ thuật chuyên sâu về kiến tr�
 
 ## 1. Kiến Trúc Tổng Thể & Luồng Xử Lý Sự Kiện
 
-Hệ thống hoạt động theo mô hình **Event-Driven Architecture** bất đồng bộ dựa trên nền tảng WebSocket/MQTT của Facebook Chat API (`includes/f`):
+Hệ thống vận hành theo mô hình **Master-Worker Multi-Cluster** bất đồng bộ dựa trên `child_process.fork` và WebSocket/MQTT của Facebook Chat API (`includes/f`), tách biệt hoàn toàn với tiến trình Express Web API (`web/backend/server.js`):
 
 ```mermaid
 flowchart TD
-    A[Facebook Gateway] -->|MQTT/WebSocket| B[includes/f]
-    B -->|Event Stream| C[includes/listen.js]
-    
-    C -->|Message Event| D[includes/handle/handleCommand.js]
-    C -->|Reply Event| E[includes/handle/handleReply.js]
-    C -->|Reaction Event| F[includes/handle/handleReaction.js]
-    C -->|System Event| G[includes/handle/handleEvent.js]
-    C -->|New User/Thread| H[includes/handle/handleCreateDatabase.js]
-    
-    D -->|Check Prefix & Permission| I[modules/commands/*]
-    G -->|Dispatch Event| J[modules/events/*]
-    
-    C -->|EXP Tracking| K[modules/utils/LevelSystem.js]
-    C -->|AI Conversation| L[modules/utils/aiAssistant.js]
+    M["index.js (Master Manager)"] -->|fork CLUSTER_ID| W["index.js (Worker Process)"]
+    FG["Facebook Gateway"] -->|MQTT/WebSocket| FCA["includes/f (Read-Only FCA)"]
+    FCA -->|listenMqtt Stream| W
+
+    W -->|Command Prefix| CMD["modules/commands/*"]
+    W -->|Reply / Reaction Context| CTX["handleReply / handleReaction"]
+    W -->|Group & Message Events| EVT["modules/events/*"]
+    W -->|RAM Debounce Stats & EXP| STATS["messageStats.js + LevelSystem.js"]
+    W -->|Natural Chat / Mention| AI["src/agent/AIGateway.js -> AgentEngine.js"]
+
+    WEB["web/backend/server.js"] <-->|SQLite3 WAL| DB[("runtime/bot.db")]
+    W <-->|SQLite3 WAL| DB
+    AI <-->|SQLite3 WAL| SDB[("runtime/social_engine.sqlite")]
 ```
 
 ### Các thành phần cốt lõi:
-1. **`index.js`**: Điểm khởi tạo toàn cục. Nạp cấu hình (`config.json`, `.env`), kết nối SQLite3, nạp toàn bộ Commands/Events vào `global.client.commands`, `global.client.events` và bắt đầu phiên đăng nhập `api.listenMqtt()`.
-2. **`includes/listen.js`**: Bộ lắng nghe trung tâm nhận diện kiểu sự kiện (`message`, `message_reply`, `message_reaction`, `event`, `change_thread_image`, v.v.) và phân phối đến các Handler.
-3. **`includes/handle/`**:
-   - `handleCommand.js`: Phân tích prefix (mặc định hoặc custom prefix của nhóm), kiểm tra quyền (`checkPermission`), lọc cooldown và gọi `command.execute()`.
-   - `handleReply.js`: Điều hướng các phản hồi theo chuỗi tin nhắn bot (ví dụ: menu phân trang, nhập dữ liệu bước kế tiếp).
-   - `handleReaction.js`: Bắt sự kiện thả cảm xúc của người dùng để xác nhận thao tác.
-   - `handleCreateDatabase.js`: Tự động khởi tạo hồ sơ người dùng / nhóm mới trong CSDL khi có tương tác.
-   - `handleEvent.js`: Xử lý các sự kiện hệ thống nhóm (bot vào nhóm, đổi biệt danh, chống tag all, kick, join/leave).
+1. **`index.js` (Master Process)**: Quản lý vòng đời các cụm tài khoản (`clusters`), theo dõi heartbeat, tự động xoay vòng profile dự phòng (`src/managers/accountProfilesManager.js`) và điều phối `export-appstate.js` qua cơ chế khóa `extractor.lock`.
+2. **`index.js` (Worker Process)**: Nạp cấu hình (`config.json`, `.env`), khởi tạo kết nối SQLite3 WAL, nạp toàn bộ `modules/commands/*` và `modules/events/*`, khởi chạy `api.listenMqtt()`, xử lý trực tiếp `handleCommand`, `handleReply`, `handleReaction` (có TTL dọn rác RAM) và flush thống kê tin nhắn định kỳ từ RAM xuống `message_stats.json`.
+3. **`web/backend/` & `web/frontend/`**: Hệ thống Web Game & Dashboard Mobile-First (Express + SQLite3 WAL + SSE Multiplayer cho Tài Xỉu, Bầu Cua, Hồ Câu Cá) chia sẻ trực tiếp `runtime/bot.db` theo khóa kép `(psid, thread_id)`.
 
 ---
 
 ## 2. Cấu Trúc Thư Mục & Phân Hệ
 
 ```text
-├── index.js                     # File khởi tạo chính của bot
+├── index.js                     # Master/Worker entrypoint của Messenger Bot
+├── export-appstate.js           # Trình trích xuất/làm mới cookie qua Chrome/Brave CDP & IMAP OTP
 ├── config.json                  # Cấu hình bot (prefix, adminIDs, AI, fca...)
-├── FastConfigFca.json           # Cấu hình tối ưu kết nối FCA
+├── FastConfigFca.json           # Cấu hình kết nối FCA
 ├── .env.example                 # File mẫu biến môi trường
 │
-├── runtime/                     # THƯ MỤC LƯU DỮ LIỆU RUNTIME (Được .gitignore bảo vệ)
-│   ├── bot.db                   # File CSDL SQLite3 chính
-│   ├── appstate.json            # Trạng thái phiên đăng nhập Facebook
-│   ├── social_engine.sqlite     # CSDL dành cho AI Social Engine
-│   └── appstates/               # Thư mục appstate của các profile con
+├── runtime/                     # THƯ MỤC DỮ LIỆU RUNTIME (Được .gitignore bảo vệ)
+│   ├── bot.db                   # CSDL SQLite3 chính (kinh tế, nhóm, thuê bot, web game)
+│   ├── social_engine.sqlite     # CSDL SQLite3 cho AI Agent & Social Memory
+│   ├── appstate.json            # Phiên đăng nhập mặc định
+│   └── appstates/               # Kho appstate tách biệt theo từng profile/cluster
 │
-├── includes/                    # Thư viện lõi và bộ xử lý sự kiện
-│   ├── f/                       # Thư viện FCA (Facebook Chat API) - READ ONLY
-│   ├── listen.js                # Event Listener chính
-│   ├── controllers/             # Controller quản lý Users, Threads, Currencies
-│   ├── database/                # Khởi tạo mô hình dữ liệu
-│   └── handle/                  # Các handler (Command, Event, Reply, Reaction...)
+├── includes/
+│   └── f/                       # Thư viện FCA (Facebook Chat API) - TUYỆT ĐỐI READ-ONLY
 │
-├── modules/                     # CÁC MODULE LỆNH VÀ SỰ KIỆN
-│   ├── commands/                # Lệnh người dùng (tổ chức theo 6 nhóm chuyên biệt)
-│   │   ├── adminbot/            # Lệnh quản trị tối cao (cluster, cmd, duyetbox, mode, setthue...)
-│   │   ├── economy/             # Lệnh kinh tế (tien, bank, lamviec, shop, quest, vay...)
-│   │   ├── group/               # Lệnh tương tác nhóm (checktt, toplv, autorep, kiss, dam...)
-│   │   ├── minigame/            # Minigame giải trí (taixiu, baucua, noitu, bongda, sicbo...)
-│   │   ├── qtv/                 # Lệnh Quản trị viên (add, kick, anti, canhbao, cutvv, setprefix...)
-│   │   └── tools/               # Lệnh công cụ (ai, music, vidgai, say, autosend, taoanh...)
-│   ├── events/                  # Sự kiện tự động (aiAutoReply, anti, autotiktok, join, leave...)
-│   └── utils/                   # Bộ công cụ chung (database, LevelSystem, checkPermission, logger...)
+├── modules/                     # CÁC MODULE LỆNH, SỰ KIỆN VÀ TIỆN ÍCH BOT
+│   ├── commands/                # Lệnh người dùng (adminbot, economy, group, minigame, qtv, tools)
+│   ├── events/                  # Sự kiện tự động (aiAutoReply, anti, antithuhoi, autotiktok, join, leave...)
+│   └── utils/                   # Tiện ích lõi (database, energySystem, LevelSystem, messageStats...)
 │
-├── src/                         # HỆ THỐNG AI SOCIAL ENGINE (Multi-Character World)
-│   ├── ai/                      # Tích hợp ComfyUI
-│   ├── app.js                   # Entrypoint của Social Engine
-│   ├── database/                # SQLite Driver & schema.sql
-│   ├── jobs/                    # Background Jobs (hồi phục cảm xúc, ghi nhật ký)
-│   ├── managers/                # Quản lý Cluster & Account Profiles
+├── src/                         # HỆ THỐNG AI AGENT ENGINE & QUẢN LÝ CLUSTER
+│   ├── agent/                   # AIGateway, AgentEngine, ContextBuilder, ToolRegistry, PolicyEngine, Personas
+│   ├── ai/                      # Tích hợp tạo ảnh ComfyUI
+│   ├── database/                # SQLite connection & schema.sql cho social_engine.sqlite
+│   ├── managers/                # clusterManager & accountProfilesManager
 │   ├── providers/               # AI Providers (Groq, Gemini, OpenAI, Ollama)
-│   ├── repositories/            # Repository pattern cho User, Memory, Mood, Diary, Secret
-│   └── services/                # Business logic (CharacterService, ConversationService...)
+│   ├── repositories/            # Truy vấn hội thoại, trí nhớ dài hạn, quan hệ
+│   └── services/                # MusicService, EconomyTransferService, MemoryService...
 │
-├── cache/                       # Thư mục cache runtime (media tạm thời, avatar box)
-├── logs/                        # File nhật ký hoạt động (bot.log)
-├── windows/                     # Script cài đặt tự khởi động trên Windows
-└── scripts/                     # Kịch bản bảo trì, di chuyển dữ liệu (migration)
+├── web/                         # PHÂN HỆ WEB GAME & DASHBOARD (MOBILE-FIRST)
+│   ├── backend/                 # Express API, JWT Session theo (psid, thread_id), SSE Rooms
+│   └── frontend/                # Vite + React + Tailwind Cyberpunk Glassmorphism UI
+│
+├── cache/                       # Thư mục cache media tạm thời
+├── logs/                        # Nhật ký hoạt động (xoay vòng tự động)
+└── scripts/                     # Kịch bản bảo trì & quản trị cụm
 ```
 
 ---
 
 ## 3. Cơ Sở Dữ Liệu SQLite & Quản Trị Dữ Liệu (`/runtime`)
 
-Hệ thống sử dụng **SQLite3** với chế độ **WAL (Write-Ahead Logging)** cho tốc độ I/O cực cao và không lo lock file.
+Hệ thống sử dụng **SQLite3** với chế độ **WAL (`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;`)** để đảm bảo đồng thời đọc/ghi giữa các Worker Bot và Web Backend.
 
-### 3.1. Kết nối qua `modules/utils/database.js`
-Cung cấp bộ API async/await tương thích:
-- `getConnection()`: Lấy connection wrapper hỗ trợ transaction và auto-release.
-- `execute(sql, params)`: Thực thi câu lệnh SQL trực tiếp với Promise.
-- `ensureUserAccount(threadID, userID, name)`: Tự động khởi tạo dữ liệu ví và tài khoản nếu chưa tồn tại.
+### 3.1. Kết nối qua `modules/utils/database.js` & `web/backend/config/db.js`
+- Luôn neo đường dẫn tuyệt đối qua `path.resolve(__dirname, ...)` (nghiêm cấm dùng `process.cwd()`).
+- Kinh tế được cô lập chặt chẽ theo từng nhóm chat với khóa chính kép **`(psid, thread_id)`**.
 
-### 3.2. Cấu trúc bảng chính trong `runtime/bot.db`
-- **`messenger_users`**: Quản lý số dư ví (`credits`), số dư ngân hàng (`bank_balance`), thể lực (`energy`), điểm danh (`last_checkin`), tù nhân (`jail_until`), cấp độ và kinh nghiệm.
-- **`messenger_threads`**: Quản lý thông tin nhóm chat, trạng thái duyệt (`is_approved`), chế độ hoạt động (`mode`), tiền tố lệnh tùy chỉnh (`custom_prefix`).
-- **`bot_rentals`**: Quản lý thời hạn thuê bot của các nhóm, ngày kích hoạt và ngày hết hạn.
-- **`user_warnings`**: Lưu trữ số lần cảnh báo vi phạm của thành viên theo từng nhóm chat.
-- **`user_level_exp`**: Lưu trữ kinh nghiệm (EXP) và Level của từng thành viên trong từng nhóm hoặc toàn cầu.
+### 3.2. Cấu trúc bảng thực tế trong `runtime/bot.db`
+- **`messenger_users`**: Quản lý ví tiền mặt (`credits`), ngân hàng (`bank_balance`, `loan_principal`), thể lực (`energy`), lượt chơi (`games_played`), cấp độ (`level`, `exp`), trạng thái tù (`jail_until`), VIP (`vip_until`) và mật khẩu Web (`web_password`) theo `(psid, thread_id)`.
+- **`groups`**: Thông tin nhóm chat (`thread_id`, `name`, `prefix`, `settings`).
+- **`rented_groups`**: Quản lý thời hạn thuê bot của các nhóm (`thread_id`, `renter_id`, `start_date`, `end_date`).
+- **`account_joined_groups`**: Ánh xạ nhóm chat với từng tài khoản/cluster bot đang tham gia.
+- **`user_inventory` & `active_effects`**: Túi đồ vật phẩm và các bùa/hiệu ứng đang kích hoạt của người chơi.
+- **`fishing_accounts` & `fishing_logs`**: Dữ liệu cần câu, mồi, kho cá và lịch sử câu cá cho cả Bot & Web.
+- **`bank_pool`, `transfer_limits`, `quest_user_daily`**: Quỹ ngân hàng, hạn mức chuyển tiền ngày và tiến độ nhiệm vụ hàng ngày.
+- **`bet_sessions` & `bet_players`**: Phiên cược và danh sách người đặt cược.
 
 ---
 
-## 4. Hệ Thống AI Social Engine (`src/`)
+## 4. Hệ Thống AI Agent Engine (`src/agent/`)
 
-Hệ thống **AI Social Engine** là kiến trúc mô phỏng một xã hội nhân vật AI sống động với ký ức dài hạn, cảm xúc biến đổi theo thời gian và quan hệ xã hội:
+Luồng hội thoại AI tự nhiên (phong cách Meta AI / nhân vật Laya) được tách biệt hoàn toàn khỏi bộ xử lý lệnh `!command`:
 
 ```mermaid
 flowchart LR
-    Msg[User Message] --> CS[ConversationService]
-    CS --> MS[MemoryService]
-    CS --> RS[RelationshipService]
-    CS --> MoodS[MoodService]
-    CS --> PB[PromptBuilder]
-    PB --> AI[AIService / Groq / Gemini / OpenAI]
-    AI --> Reply[Generated Response]
-    Reply --> DS[DiaryService & SecretService]
+    Evt["events/aiAutoReply.js"] --> GW["AIGateway.js"]
+    GW --> Pacer["MessagePacer.js"]
+    Pacer --> Eng["AgentEngine.js"]
+    Eng --> Ctx["ContextBuilder + LayaPersona"]
+    Eng --> Router["ProviderRouter (Groq/Gemini/OpenAI/Ollama)"]
+    Eng --> Policy["PolicyEngine + ToolRegistry"]
+    Policy --> Confirm["ConfirmationManager (2-Step Auth)"]
 ```
 
-- **`CharacterService`**: Quản lý danh sách nhân vật AI, tính cách (personality) và phong cách nói chuyện (system prompt).
-- **`MemoryService`**: Tự động trích xuất sự kiện quan trọng vào bộ nhớ dài hạn, tóm tắt ngữ cảnh cuộc trò chuyện.
-- **`MoodService`**: Cảm xúc biến đổi (`vui`, `buồn`, `giận`, `hào hứng`) dựa trên nội dung người dùng tương tác.
-- **`SharedKnowledgeService`**: Cho phép các nhân vật AI chia sẻ một lượng kiến thức chung về người dùng để không mất ngữ cảnh khi đổi nhân vật.
-- **`BackgroundJobs`**: Chạy ngầm định kỳ để cập nhật trạng thái tâm lý nhân vật và tạo trang nhật ký tự động.
+- **`AIGateway` & `MessagePacer`**: Kiểm soát hạn mức (`AIRateLimiter`), gộp tin nhắn liên tiếp (debounce), khử trùng lặp (`IdempotencyRepository`) và mô phỏng tốc độ gõ tự nhiên.
+- **`ContextBuilder` & `LayaPersona`**: Xây dựng ngữ cảnh gọn nhẹ tiết kiệm token từ lịch sử hội thoại nhóm/cá nhân và trí nhớ dài hạn (`social_engine.sqlite`).
+- **`ToolRegistry` & `PolicyEngine`**: Cho phép AI tra cứu số dư, thông tin nhóm, phát nhạc (`MusicService` an toàn qua `execFile`) và thực hiện hành động nhạy cảm như chuyển tiền (`EconomyTransferService`) bắt buộc qua xác nhận 2 bước (`ConfirmationManager`).
 
 ---
 
 ## 5. Hệ Thống Tính Cấp Độ & Danh Hiệu (`LevelSystem`)
 
-Module [modules/utils/LevelSystem.js](file:///home/leevawn/bot-loz/bot-mess/modules/utils/LevelSystem.js) tự động hóa việc tính điểm kinh nghiệm cho người dùng qua từng tin nhắn:
+Module [LevelSystem.js](file:///home/leevawn/bot-loz/bot-mess/modules/utils/LevelSystem.js) tự động tính điểm kinh nghiệm cho người dùng qua từng tin nhắn:
 
 - **EXP mỗi tin nhắn**: `10 - 25 EXP` (Áp dụng cooldown 15 giây chống spam).
 - **Công thức thăng cấp**:
@@ -159,13 +144,13 @@ Module [modules/utils/LevelSystem.js](file:///home/leevawn/bot-loz/bot-mess/modu
 
 ## 6. Hệ Thống Phân Quyền & Quản Lý Nhóm
 
-Kiểm tra phân quyền tập trung tại [modules/utils/checkPermission.js](file:///home/leevawn/bot-loz/bot-mess/modules/utils/checkPermission.js):
+Kiểm tra phân quyền tập trung tại [checkPermission.js](file:///home/leevawn/bot-loz/bot-mess/modules/utils/checkPermission.js):
 
 | Quyền | Giá Trị | Đối Tượng Áp Dụng | Mô Tả |
 | :--- | :---: | :--- | :--- |
 | `user` | `0` | Tất cả thành viên | Dùng được các lệnh kinh tế, minigame, tiện ích, tương tác |
 | `admingr` | `1` | Quản trị viên nhóm (QTV) | Dùng các lệnh quản trị nhóm, chống phá, cảnh báo, kick, đổi prefix |
-| `adminbot` | `2` | UID trong `ADMIN_IDS` | Toàn quyền kiểm soát hệ thống, duyệt nhóm, cấp hạn thuê, reload code |
+| `adminbot` | `2` | UID trong `ADMIN_IDS` | Toàn quyền kiểm soát hệ thống, duyệt nhóm, cấp hạn thuê, quản lý cluster |
 
 ---
 
@@ -173,17 +158,17 @@ Kiểm tra phân quyền tập trung tại [modules/utils/checkPermission.js](fi
 
 1. **Autosend Scheduler (`modules/utils/autosendScheduler.js`)**:
    - Quét định kỳ mỗi 30 giây để kiểm tra các mốc giờ gửi tin nhắn tự động được cấu hình theo nhóm.
-   - Hỗ trợ **Hot-Reloading**: Khi dùng lệnh `!cmd reload autosendScheduler`, tiến trình `setInterval` cũ trong RAM sẽ tự động được hủy và làm mới mà không cần khởi động lại bot.
+   - Hỗ trợ **Hot-Reloading**: Khi reload module, tiến trình `setInterval` cũ trong RAM tự động được hủy trước khi tạo mới, chống rò rỉ bộ nhớ.
 2. **Mode Scheduler (`modules/utils/modeScheduler.js`)**:
-   - Tự động chuyển đổi `mode` hoạt động của nhóm theo khung giờ cài đặt trước trong `mode_schedule.json` (ví dụ: tự động tắt lệnh giải trí sau 23:00).
+   - Tự động chuyển đổi `mode` hoạt động của nhóm theo khung giờ cài đặt trước trong `mode_schedule.json`.
 
 ---
 
 ## 8. Tự Động Hóa Trích Xuất Cookie (`export-appstate.js`)
 
-Khi cookie đăng nhập Facebook hết hạn, hệ thống hỗ trợ tự động mở trình duyệt và làm mới `appstate.json`:
-- **AdsPower Anti-Detect Browser**: Kết nối qua REST API `http://127.0.0.1:50325` bằng Playwright để lấy cookie mới nhất.
-- **Brave / Google Chrome**: Tự động kết nối qua Remote Debugging Port (`--remote-debugging-port=9222`) hoặc đọc trực tiếp tệp SQLite Cookie của profile trình duyệt trên máy chủ Linux/Windows.
+Khi phiên đăng nhập Facebook hết hạn, hệ thống hỗ trợ làm mới `appstate` an toàn qua cơ chế khóa tiến trình `extractor.lock`:
+- **Chrome / Brave CDP**: Kết nối qua Remote Debugging Port (`--remote-debugging-port=9222`) tới trình duyệt sẵn có trên máy chủ (tuyệt đối không tự spawn thêm instance trình duyệt mới gây tràn RAM).
+- **IMAP 2FA/OTP Fallback**: Tự động xác thực TLS chuẩn tới Gmail IMAP để đọc mã xác minh khi Facebook yêu cầu đăng nhập lại (mã nhạy cảm được che trong nhật ký).
 
 ---
 
@@ -200,19 +185,16 @@ module.exports = {
   permission: 0,                   // 0: User, 1: QTV, 2: Admin Bot
 
   execute: async ({ api, event, args, config }) => {
-    const { threadID, messageID, senderID } = event;
-    const prefix = config?.prefix || "!";
+    const { threadID, messageID } = event;
+    const prefix = config?.prefix || process.env.BOT_PREFIX || "!";
 
-    // Logic xử lý lệnh tại đây
-    return api.sendMessage(`Chào bạn! Lệnh example đã chạy thành công.`, threadID, messageID);
+    return api.sendMessage(`Chào bạn! Lệnh example đã chạy thành công (${prefix}example).`, threadID, messageID);
   },
 
-  // (Tùy chọn) Xử lý khi người dùng phản hồi tin nhắn của bot
   handleReply: async ({ api, event, handleReply }) => {
     // Xử lý dữ liệu phản hồi
   },
 
-  // (Tùy chọn) Xử lý khi người dùng thả reaction vào tin nhắn của bot
   handleReaction: async ({ api, event, handleReaction }) => {
     // Xử lý dữ liệu reaction
   }
@@ -227,7 +209,6 @@ module.exports = {
   description: "Mô tả chức năng của sự kiện lắng nghe ngầm",
 
   execute: async ({ api, event, config }) => {
-    // Lắng nghe và xử lý sự kiện (ví dụ: log:subscribe, message, v.v.)
     if (event.logMessageType === "log:subscribe") {
       // Xử lý thành viên mới tham gia nhóm
     }
@@ -235,12 +216,11 @@ module.exports = {
 };
 ```
 
-Sau khi tạo xong file, bạn có thể áp dụng ngay lập tức trong khi bot đang chạy bằng lệnh:
+Sau khi tạo xong file, bạn có thể nạp nóng ngay lập tức bằng lệnh:
 ```text
 !cmd load <đường_dẫn_file>
 ```
-*(Ví dụ: `!cmd load modules/commands/tools/example.js`)*
 
 ---
 
-*Tài liệu kỹ thuật được cập nhật chính thức cho phiên bản DarkWin Messenger Bot Engine.*
+*Tài liệu kỹ thuật được cập nhật chính thức cho kiến trúc DarkWin Messenger Bot & Web Game.*

@@ -6,7 +6,7 @@ const { checkCooldown } = require('../../utils/cooldown');
 const { getAdminBotUIDs, toAdminIdList } = require('../../utils/checkPermission');
 const { getJoinGreeting, setJoinGreeting, MEDIA_DIR } = require('../../utils/joinGreetingSettings');
 const { getThreadInfoCached } = require('../../utils/threadInfo');
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 function getThreadAttachment(event) {
     const replyAttachments = Array.isArray(event?.messageReply?.attachments)

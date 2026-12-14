@@ -4,7 +4,7 @@ const { getAdminBotUIDs, readSettings } = require('../../utils/checkPermission')
 const { readJsonFile, writeJsonFile } = require('../../utils/secureFileOps');
 const { info, warn } = require('../../utils/logger');
 const { getThreadInfoCached } = require('../../utils/threadInfo');
-const prefix = process.env.BOT_PREFIX;
+const prefix = process.env.BOT_PREFIX || "!";
 
 // Đường dẫn file lưu mode settings
 const SETTINGS_PATH = path.join(__dirname, '../../../mode_settings.json');
