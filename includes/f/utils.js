@@ -5,6 +5,7 @@
 
 "use strict";
 var path = require("path");
+var crypto = require("crypto");
 var url = require("url");
 var log = require("npmlog");
 var stream = require("stream");
@@ -338,22 +339,198 @@ fb_dtsg: any; jazoest: any; }} qs
  * @param {any} ctx
  */
 
-function postFormData(url, jar, form, qs, options, ctx) {
-    var headers = getHeaders(url, options, ctx, null, "POST");
-    headers["Content-Type"] = "multipart/form-data";
-    var op = {
-        headers: headers,
-        timeout: 60000,
-        url: url,
-        method: "POST",
-        formData: form,
-        qs: qs,
-        jar: jar,
-        gzip: true
-    };
+var MIME_BY_EXT = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".wav": "audio/wav",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".pdf": "application/pdf",
+    ".txt": "text/plain"
+};
 
-    return request(op).then(function(res) {
-        return res;
+function guessMimeType(filename) {
+    if (!filename) return "application/octet-stream";
+    var ext = path.extname(String(filename)).toLowerCase();
+    return MIME_BY_EXT[ext] || "application/octet-stream";
+}
+
+function generateWebKitBoundary() {
+    var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    var bytes = crypto.randomBytes(16);
+    var suffix = "";
+    for (var i = 0; i < 16; i++) {
+        suffix += chars[bytes[i] % chars.length];
+    }
+    return "----WebKitFormBoundary" + suffix;
+}
+
+function escapeMultipartHeaderVal(val) {
+    return String(val || "").replace(/["\r\n]/g, "_");
+}
+
+function readStreamToBuffer(readable) {
+    return new Promise(function (resolve, reject) {
+        var chunks = [];
+        readable.on("data", function (chunk) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        readable.on("end", function () {
+            resolve(Buffer.concat(chunks));
+        });
+        readable.on("error", reject);
+    });
+}
+
+async function buildWebKitMultipartPayload(form) {
+    var boundary = generateWebKitBoundary();
+    var parts = [];
+    var keys = form && typeof form === "object" ? Object.keys(form) : [];
+
+    async function appendSingleField(name, rawVal) {
+        if (rawVal === undefined || rawVal === null) return;
+        var fieldName = escapeMultipartHeaderVal(name);
+
+        if (isReadableStream(rawVal)) {
+            var streamBuf = await readStreamToBuffer(rawVal);
+            var streamPath = typeof rawVal.path === "string" || Buffer.isBuffer(rawVal.path)
+                ? String(rawVal.path)
+                : "";
+            var filename = streamPath ? path.basename(streamPath) : "upload.bin";
+            var contentType = guessMimeType(filename);
+            parts.push(Buffer.from(
+                "--" + boundary + "\r\n" +
+                'Content-Disposition: form-data; name="' + fieldName + '"; filename="' + escapeMultipartHeaderVal(filename) + '"\r\n' +
+                "Content-Type: " + contentType + "\r\n\r\n",
+                "utf8"
+            ));
+            parts.push(streamBuf);
+            parts.push(Buffer.from("\r\n", "utf8"));
+            return;
+        }
+
+        if (Buffer.isBuffer(rawVal)) {
+            parts.push(Buffer.from(
+                "--" + boundary + "\r\n" +
+                'Content-Disposition: form-data; name="' + fieldName + '"; filename="upload.bin"\r\n' +
+                "Content-Type: application/octet-stream\r\n\r\n",
+                "utf8"
+            ));
+            parts.push(rawVal);
+            parts.push(Buffer.from("\r\n", "utf8"));
+            return;
+        }
+
+        if (typeof rawVal === "object" && Object.prototype.hasOwnProperty.call(rawVal, "value")) {
+            var inner = rawVal.value;
+            var descOpts = rawVal.options || {};
+            var innerBuf = isReadableStream(inner)
+                ? await readStreamToBuffer(inner)
+                : (Buffer.isBuffer(inner) ? inner : Buffer.from(String(inner), "utf8"));
+            var optFilename = descOpts.filename || (inner && inner.path ? path.basename(String(inner.path)) : null);
+            var optContentType = descOpts.contentType || (optFilename ? guessMimeType(optFilename) : null);
+            var disp = 'Content-Disposition: form-data; name="' + fieldName + '"' +
+                (optFilename ? '; filename="' + escapeMultipartHeaderVal(optFilename) + '"' : "");
+            var headerBlock = "--" + boundary + "\r\n" + disp + "\r\n" +
+                (optContentType ? "Content-Type: " + optContentType + "\r\n" : "") + "\r\n";
+            parts.push(Buffer.from(headerBlock, "utf8"));
+            parts.push(innerBuf);
+            parts.push(Buffer.from("\r\n", "utf8"));
+            return;
+        }
+
+        var strVal = typeof rawVal === "object" ? JSON.stringify(rawVal) : String(rawVal);
+        parts.push(Buffer.from(
+            "--" + boundary + "\r\n" +
+            'Content-Disposition: form-data; name="' + fieldName + '"\r\n\r\n' +
+            strVal + "\r\n",
+            "utf8"
+        ));
+    }
+
+    for (var i = 0; i < keys.length; i++) {
+        var key = keys[i];
+        var val = form[key];
+        if (Array.isArray(val)) {
+            for (var j = 0; j < val.length; j++) {
+                await appendSingleField(key, val[j]);
+            }
+        } else {
+            await appendSingleField(key, val);
+        }
+    }
+
+    parts.push(Buffer.from("--" + boundary + "--\r\n", "utf8"));
+    return {
+        boundary: boundary,
+        body: Buffer.concat(parts)
+    };
+}
+
+function postFormData(url, jar, form, qs, options, ctx) {
+    return bluebird.resolve().then(async function () {
+        var opts = options || {};
+        var currentUrl = appendQueryParams(url, qs);
+        var built = await buildWebKitMultipartPayload(form || {});
+        var proxyOverride = typeof opts.proxy === "string" ? opts.proxy : undefined;
+        var client = getImpitClient(opts.userAgent, proxyOverride);
+
+        var reqHeaders = getHeaders(currentUrl, opts, ctx, {
+            "Content-Type": "multipart/form-data; boundary=" + built.boundary
+        }, "POST");
+
+        if (jar && typeof jar.getCookieString === "function" && !reqHeaders.Cookie && !reqHeaders.cookie) {
+            try {
+                var cookieStr = jar.getCookieString(currentUrl);
+                if (cookieStr) reqHeaders.Cookie = cookieStr;
+            } catch (_) {}
+        }
+
+        var res = await client.fetch(currentUrl, {
+            method: "POST",
+            headers: reqHeaders,
+            body: built.body,
+            redirect: "manual",
+            timeout: 60000
+        });
+
+        var hopCookies = splitSetCookieHeaders(res.headers);
+        if (hopCookies.length > 0) {
+            syncResponseCookiesToJar(jar, hopCookies, currentUrl);
+        }
+
+        var textBody = await res.text();
+        var normalizedHeaders = {};
+        if (res.headers && typeof res.headers.entries === "function") {
+            for (var entry of res.headers.entries()) {
+                var hKey = String(entry[0]).toLowerCase();
+                if (hKey !== "set-cookie") {
+                    normalizedHeaders[hKey] = entry[1];
+                }
+            }
+        }
+        if (hopCookies.length > 0) {
+            normalizedHeaders["set-cookie"] = hopCookies;
+        }
+
+        return {
+            statusCode: res.status,
+            headers: normalizedHeaders,
+            body: textBody,
+            request: {
+                uri: buildCompatibleUri(currentUrl),
+                method: "POST",
+                headers: reqHeaders,
+                formData: form || null
+            }
+        };
     });
 }
 

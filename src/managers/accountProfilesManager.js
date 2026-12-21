@@ -247,6 +247,20 @@ class AccountProfilesManager {
   }
 
   /**
+   * Kiểm tra nhanh xem file appstate của Profile có tồn tại và có nội dung hay không.
+   */
+  hasAppstateFile(profileName) {
+    try {
+      const appstatePath = path.resolve(__dirname, '../../runtime/appstates', `appstate_${profileName}.json`);
+      if (!fs.existsSync(appstatePath)) return false;
+      const stat = fs.statSync(appstatePath);
+      return stat.size > 50;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /**
    * Xoay vòng (luân phiên) tài khoản đang chạy của một Cụm.
    * Tìm tài khoản tiếp theo chưa bị giam trong danh sách profiles và set làm active_profile.
    */
@@ -258,6 +272,7 @@ class AccountProfilesManager {
       return null; // Không có gì để xoay
     }
 
+    const currentHasAppstate = cluster.active_profile ? this.hasAppstateFile(cluster.active_profile) : false;
     const currentIndex = cluster.profiles.indexOf(cluster.active_profile);
     let chosenProfile = null;
 
@@ -271,6 +286,10 @@ class AccountProfilesManager {
       }
       if (this.isProfileCheckpointed(candidate)) {
         console.warn(`[⚠️] Profile "${candidate}" của Cụm ${clusterId} đang dính Checkpoint, bỏ qua xoay ca...`);
+        continue;
+      }
+      if (candidate !== cluster.active_profile && currentHasAppstate && !this.hasAppstateFile(candidate)) {
+        console.log(`[ℹ️] Bỏ qua xoay ca sang "${candidate}" (Cụm ${clusterId}) vì chưa có file appstate trên ổ cứng.`);
         continue;
       }
       chosenProfile = candidate;
@@ -584,6 +603,13 @@ class AccountProfilesManager {
       }
 
       if (!hasExistingAppstate) {
+        const loginGate = deviceVault.canAttemptHttpLogin(candidateProfile);
+        if (!loginGate.allowed && !fbHttpSessionEngine.hasLocalBraveCookieDb(candidateProfile)) {
+          const remainMin = Math.ceil((loginGate.remainMs || 0) / 60000);
+          console.log(`[⏸️] Bỏ qua gọi extractor cho acc dự phòng "${candidateProfile}" (chưa có appstate, không có Brave local và đang cooldown ${remainMin} phút).`);
+          continue;
+        }
+
         console.log(`[🔄] Đang khôi phục appstate qua HTTP/TLS (--http-only) cho acc dự phòng nội bộ cụm: "${candidateProfile}"...`);
         let gotLock = false;
         try {

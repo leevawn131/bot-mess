@@ -65,6 +65,7 @@ function buildYtDlpArgs(mainArgs = [], cacheDir, includeCookies = true) {
   }
   args.push(
     "--js-runtimes", getYtDlpJsRuntimeArgValue(),
+    "--remote-components", "ejs:github",
     "--paths", targetDir,
     "--no-simulate",
     "--ignore-config",

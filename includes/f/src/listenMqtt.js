@@ -94,7 +94,9 @@ function listenMqtt(defaultFuncs, api, ctx, globalCallback) {
   const foreground = false;
 
   const sessionID = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER) + 1;
-  const GUID = utils.getGUID()
+  const GUID = (ctx.globalOptions && typeof ctx.globalOptions.mqttGuid === 'string' && ctx.globalOptions.mqttGuid.trim())
+    ? ctx.globalOptions.mqttGuid.trim()
+    : utils.getGUID();
   const username = {
     u: ctx.userID,
     s: sessionID,
@@ -139,6 +141,9 @@ function listenMqtt(defaultFuncs, api, ctx, globalCallback) {
         Cookie: cookies,
         Origin: 'https://www.facebook.com',
         'User-Agent': ctx.globalOptions.userAgent || DEFAULT_LINUX_CHROME_UA,
+        'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
         Referer: 'https://www.facebook.com/',
         Host: new URL(host).hostname,
       },
@@ -452,6 +457,139 @@ if (global.Fca.Require.FastConfig.AntiGetInfo.AntiGetThreadInfo) {
     }, 30 * 1000);
 }
 
+function formatForcedFetchUserMessage(fetchData, tid) {
+  const tidStr = String(tid || '');
+  const senderRaw = fetchData && fetchData.message_sender && fetchData.message_sender.id
+    ? String(fetchData.message_sender.id)
+    : '';
+  const messageText = fetchData && fetchData.message && typeof fetchData.message.text === 'string'
+    ? fetchData.message.text
+    : '';
+
+  const mobj = {};
+  if (fetchData && fetchData.message && Array.isArray(fetchData.message.ranges)) {
+    for (const range of fetchData.message.ranges) {
+      if (range && range.entity && range.entity.id) {
+        mobj[range.entity.id] = messageText.substr(range.offset, range.length);
+      }
+    }
+  }
+
+  const tags = Array.isArray(fetchData && fetchData.tags_list)
+    ? fetchData.tags_list.map((t) => String(t || '').toLowerCase())
+    : [];
+  const isRavenViewOnce = tags.some((t) => t.startsWith('raven:'));
+
+  const ext = (fetchData && fetchData.extensible_attachment) || null;
+  const story = (ext && ext.story_attachment) || null;
+  const rawTitle = story && story.title_with_entities ? story.title_with_entities.text || null : null;
+  const rawDesc = story && story.description ? story.description.text || null : null;
+  const rawUrl = story ? story.url || null : null;
+  const media = story ? story.media || null : null;
+  const rawCombined = `${rawTitle || ''} ${rawDesc || ''}`;
+  const isUnsupportedPlaceholder = Boolean(
+    !rawUrl &&
+    !media &&
+    /không hiển thị|không được hỗ trợ|not supported|attachment unavailable|message unavailable/i.test(rawCombined)
+  );
+
+  const attachments = [];
+  let summary = '';
+
+  if (isRavenViewOnce) {
+    summary = 'Đã gửi ảnh/video xem 1 lần';
+    attachments.push({
+      type: 'view_once',
+      ID: (ext && ext.legacy_attachment_id) || null,
+      url: rawUrl,
+      title: 'Ảnh/Video xem 1 lần',
+      description: summary,
+      source: (story && story.source) || null,
+      image: media && media.image ? media.image.uri : undefined,
+      width: media && media.image ? media.image.width : undefined,
+      height: media && media.image ? media.image.height : undefined,
+      playable: Boolean(media && media.is_playable),
+      duration: (media && media.playable_duration_in_ms) || 0,
+      subattachments: (story && story.subattachments) || [],
+      properties: (story && story.properties) || [],
+      isViewOnce: true,
+    });
+  } else if (story && isUnsupportedPlaceholder) {
+    summary = 'Đã gửi thẻ tin nhắn mobile (không hiển thị trên web)';
+    attachments.push({
+      type: 'unsupported_xma',
+      ID: (ext && ext.legacy_attachment_id) || null,
+      url: null,
+      title: 'Thẻ tin nhắn mobile',
+      description: summary,
+      source: story.source || null,
+      image: undefined,
+      width: undefined,
+      height: undefined,
+      playable: false,
+      duration: 0,
+      subattachments: story.subattachments || [],
+      properties: story.properties || [],
+      isUnsupported: true,
+    });
+  } else if (story) {
+    summary = rawTitle ? `Đã gửi chia sẻ: ${rawTitle}` : 'Đã gửi liên kết/chia sẻ';
+    attachments.push({
+      type: 'share',
+      ID: (ext && ext.legacy_attachment_id) || null,
+      url: rawUrl,
+      title: rawTitle,
+      description: rawDesc,
+      source: story.source || null,
+      image: media && media.image ? media.image.uri : undefined,
+      width: media && media.image ? media.image.width : undefined,
+      height: media && media.image ? media.image.height : undefined,
+      playable: Boolean(media && media.is_playable),
+      duration: (media && media.playable_duration_in_ms) || 0,
+      subattachments: story.subattachments || [],
+      properties: story.properties || [],
+    });
+  } else if (Array.isArray(fetchData && fetchData.blob_attachments) && fetchData.blob_attachments.length > 0) {
+    for (const blob of fetchData.blob_attachments) {
+      if (!blob || typeof blob !== 'object') continue;
+      try {
+        attachments.push(utils._formatAttachment(blob));
+      } catch (_) {
+        attachments.push({
+          type: blob.__typename || 'file',
+          ID: blob.legacy_attachment_id || null,
+          url: (blob.large_preview && blob.large_preview.uri) || (blob.preview && blob.preview.uri) || null,
+        });
+      }
+    }
+    summary = `Đã gửi ${attachments.length} tệp đính kèm`;
+  } else if (fetchData && fetchData.sticker) {
+    attachments.push({
+      type: 'sticker',
+      ID: fetchData.sticker.id || null,
+      url: fetchData.sticker.url || null,
+    });
+    summary = 'Đã gửi nhãn dán (sticker)';
+  } else {
+    summary = messageText ? `Đã gửi tin nhắn: ${messageText.slice(0, 80)}` : 'Đã gửi tin nhắn (ForcedFetch)';
+  }
+
+  const event = {
+    type: 'message',
+    senderID: utils.formatID(senderRaw),
+    body: messageText,
+    threadID: utils.formatID(tidStr),
+    messageID: fetchData ? fetchData.message_id : undefined,
+    attachments,
+    mentions: mobj,
+    timestamp: parseInt(fetchData && fetchData.timestamp_precise, 10) || Date.now(),
+    isGroup: senderRaw !== tidStr,
+    forcedFetchSummary: summary,
+  };
+
+  return { event, summary };
+}
+
 function parseDelta(defaultFuncs, api, ctx, globalCallback, {
   delta
 }) {
@@ -758,67 +896,36 @@ function parseDelta(defaultFuncs, api, ctx, globalCallback, {
             const fetchData = resData[0].o0.data.message;
 
             if (utils.getType(fetchData) === 'Object') {
-              log.info('forcedFetch', fetchData);
               switch (fetchData.__typename) {
                 case 'ThreadImageMessage':
-                  if (!ctx.globalOptions.selfListen && fetchData.message_sender.id.toString() === ctx.userID) return;
+                  if (!ctx.globalOptions.selfListen && fetchData.message_sender && fetchData.message_sender.id.toString() === ctx.userID) return;
                   if (!ctx.loggedIn) return;
+                  log.info('forcedFetch', `[Nhóm ${tid}] UID ${fetchData.message_sender ? fetchData.message_sender.id : '?'} đã đổi ảnh nhóm`);
 
                   globalCallback(null, {
                     type: 'change_thread_image',
                     threadID: utils.formatID(tid.toString()),
                     snippet: fetchData.snippet,
                     timestamp: fetchData.timestamp_precise,
-                    author: fetchData.message_sender.id,
+                    author: fetchData.message_sender ? fetchData.message_sender.id : null,
                     image: {
                       attachmentID: fetchData.image_with_metadata && fetchData.image_with_metadata.legacy_attachment_id,
-                      width: fetchData.image_with_metadata && fetchData.image_with_metadata.original_dimensions.x,
-                      height: fetchData.image_with_metadata && fetchData.image_with_metadata.original_dimensions.y,
-                      url: fetchData.image_with_metadata && fetchData.image_with_metadata.preview.uri,
+                      width: fetchData.image_with_metadata && fetchData.image_with_metadata.original_dimensions && fetchData.image_with_metadata.original_dimensions.x,
+                      height: fetchData.image_with_metadata && fetchData.image_with_metadata.original_dimensions && fetchData.image_with_metadata.original_dimensions.y,
+                      url: fetchData.image_with_metadata && fetchData.image_with_metadata.preview && fetchData.image_with_metadata.preview.uri,
                     },
                   });
                   break;
                 case 'UserMessage': {
-                  const mobj = {};
-                  if (fetchData.message && fetchData.message.ranges) {
-                    for (const n in fetchData.message.ranges) {
-                      if (fetchData.message.ranges[n] && fetchData.message.ranges[n].entity && fetchData.message.ranges[n].entity.id) {
-                        mobj[fetchData.message.ranges[n].entity.id] = (fetchData.message.text || '').substr(fetchData.message.ranges[n].offset, fetchData.message.ranges[n].length);
-                      }
-                    }
-                  }
-                  const event = {
-                    type: 'message',
-                    senderID: utils.formatID(fetchData.message_sender.id),
-                    body: fetchData.message.text || '',
-                    threadID: utils.formatID(tid.toString()),
-                    messageID: fetchData.message_id,
-                    attachments: [{
-                      type: 'share',
-                      ID: fetchData.extensible_attachment.legacy_attachment_id,
-                      url: fetchData.extensible_attachment.story_attachment.url,
-                      title: fetchData.extensible_attachment.story_attachment.title_with_entities.text,
-                      description: fetchData.extensible_attachment.story_attachment.description.text,
-                      source: fetchData.extensible_attachment.story_attachment.source,
-                      image: ((fetchData.extensible_attachment.story_attachment.media || {}).image || {}).uri,
-                      width: ((fetchData.extensible_attachment.story_attachment.media || {}).image || {}).width,
-                      height: ((fetchData.extensible_attachment.story_attachment.media || {}).image || {}).height,
-                      playable: (fetchData.extensible_attachment.story_attachment.media || {}).is_playable || false,
-                      duration: (fetchData.extensible_attachment.story_attachment.media || {}).playable_duration_in_ms || 0,
-                      subattachments: fetchData.extensible_attachment.subattachments,
-                      properties: fetchData.extensible_attachment.story_attachment.properties,
-                      }],
-                    mentions: mobj,
-                    timestamp: parseInt(fetchData.timestamp_precise),
-                    isGroup: (fetchData.message_sender.id !== tid.toString()),
-                  };
-
-                  log.info('ff-Return', event);
+                  if (!ctx.globalOptions.selfListen && fetchData.message_sender && fetchData.message_sender.id.toString() === ctx.userID) return;
+                  if (!ctx.loggedIn) return;
+                  const { event, summary } = formatForcedFetchUserMessage(fetchData, tid);
+                  log.info('forcedFetch', `[${event.isGroup ? 'Nhóm' : 'Inbox'} ${event.threadID}] UID ${event.senderID}: ${summary}`);
                   globalCallback(null, event);
                   break;
                 }
                 default:
-                  log.error('forcedFetch', fetchData);
+                  log.error('forcedFetch', `Unhandled __typename: ${fetchData.__typename || 'unknown'}`);
               }
             } else {
               log.error('forcedFetch', fetchData);
@@ -1030,3 +1137,5 @@ module.exports = function(defaultFuncs, api, ctx) {
     return msgEmitter;
   };
 };
+
+module.exports._formatForcedFetchUserMessage = formatForcedFetchUserMessage;

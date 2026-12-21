@@ -86,6 +86,14 @@ class MusicService {
     return null;
   }
 
+  getYtDlpJsRuntimeArgValue() {
+    const envNode = String(process.env.YTDLP_NODE_BIN || '').trim();
+    if (envNode && fs.existsSync(envNode)) return `node:${envNode}`;
+    const execPath = String(process.execPath || '').trim();
+    if (execPath && fs.existsSync(execPath)) return `node:${execPath}`;
+    return 'node';
+  }
+
   buildYtDlpArgs(mainArgs = [], cacheDir, includeCookies = true) {
     const defaultCacheDir = path.resolve(__dirname, '../../cache/music');
     const targetDir = cacheDir || defaultCacheDir;
@@ -99,6 +107,8 @@ class MusicService {
       if (cookieFile) args.push('--cookies', cookieFile);
     }
     args.push(
+      '--js-runtimes', this.getYtDlpJsRuntimeArgValue(),
+      '--remote-components', 'ejs:github',
       '--paths', targetDir,
       '--no-simulate',
       '--ignore-config',

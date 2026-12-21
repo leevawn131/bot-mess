@@ -38,7 +38,7 @@ var { DEFAULT_LINUX_CHROME_UA } = require(path.resolve(BOT_ROOT, 'src/utils/devi
 
 log.maxRecordSize = 100;
 var checkVerified = null;
-const Boolean_Option = ['online','selfListen','listenEvents','updatePresence','forceLogin','autoMarkDelivery','autoMarkRead','listenTyping','autoReconnect','emitReady'];
+const Boolean_Option = ['online','selfListen','listenEvents','updatePresence','forceLogin','autoMarkDelivery','autoMarkRead','listenTyping','autoReconnect','emitReady','enableE2EE'];
 
 /*
 function escapeHTML(input) {
@@ -152,6 +152,12 @@ function setOptions(globalOptions, options) {
                     }
                     case 'userAgent': {
                         globalOptions.userAgent = (options.userAgent || DEFAULT_LINUX_CHROME_UA);
+                        break;
+                    }
+                    case 'mqttGuid': {
+                        if (typeof options.mqttGuid === "string" && options.mqttGuid.trim()) {
+                            globalOptions.mqttGuid = options.mqttGuid.trim();
+                        }
                         break;
                     }
                     case 'proxy': {
@@ -445,6 +451,49 @@ function buildAPI(globalOptions, html, jar, bypass_region) {
             setOptions: setOptions.bind(null, globalOptions),
             getAppState: function getAppState(encode = false) {
                 return utils.getAppState(jar, encode);
+            },
+            applyRefreshedSession: function applyRefreshedSession(newAppState, newFbDtsg, newJazoest) {
+                let fbDtsgUpdated = false;
+                let cookiesSynced = 0;
+
+                if (typeof newFbDtsg === "string" && newFbDtsg.trim()) {
+                    const cleanDtsg = newFbDtsg.trim();
+                    ctx.fb_dtsg = cleanDtsg;
+                    if (typeof newJazoest === "string" && /^\d+$/.test(newJazoest.trim())) {
+                        ctx.ttstamp = newJazoest.trim();
+                    } else {
+                        let computedTtstamp = "2";
+                        for (let i = 0; i < cleanDtsg.length; i++) {
+                            computedTtstamp += cleanDtsg.charCodeAt(i);
+                        }
+                        ctx.ttstamp = computedTtstamp;
+                    }
+                    fbDtsgUpdated = true;
+                }
+
+                if (Array.isArray(newAppState) && ctx.jar && typeof ctx.jar.setCookie === "function") {
+                    for (let i = 0; i < newAppState.length; i++) {
+                        const c = newAppState[i];
+                        if (!c || typeof c !== "object") continue;
+                        const name = String(c.key || c.name || "").trim();
+                        const val = typeof c.value === "string" ? c.value : String(c.value ?? "");
+                        if (!name || !val || val === "deleted") continue;
+                        const rawDomain = String(c.domain || "facebook.com").replace(/^\./, "");
+                        const cookiePath = c.path || "/";
+                        const expiresAttr = c.expires ? `; Expires=${c.expires}` : "";
+                        try {
+                            const fbCookieStr = `${name}=${val}; Domain=.${rawDomain}; Path=${cookiePath}${expiresAttr}`;
+                            ctx.jar.setCookie(fbCookieStr, "https://www.facebook.com");
+                            if (rawDomain.includes("facebook.com")) {
+                                const msgCookieStr = `${name}=${val}; Domain=.messenger.com; Path=${cookiePath}${expiresAttr}`;
+                                ctx.jar.setCookie(msgCookieStr, "https://www.messenger.com");
+                            }
+                            cookiesSynced++;
+                        } catch (_) {}
+                    }
+                }
+
+                return { fbDtsgUpdated, cookiesSynced };
             }
         };
         if (region && mqttEndpoint) {
@@ -1088,7 +1137,7 @@ try {
 
     let redirect = [1, "https://m.facebook.com/"];
     let bypass_region_err = false;
-        var ctx,api;
+        var ctx, api, defaultFuncs;
             mainPromise = mainPromise
                 .then(res => Redirect(res))
                 .then(res => CheckAndFixErr(res))
@@ -1132,6 +1181,7 @@ try {
                 .then(function(res){
                     var html = res.body,Obj = buildAPI(globalOptions, html, jar,bypass_region_err);
                         ctx = Obj.ctx;
+                        defaultFuncs = Obj.defaultFuncs;
                         api = Obj.api;
                     return res;
                 });
@@ -1155,7 +1205,10 @@ try {
                     require('./Extra/ExtraUptimeRobot')();
                 }
 
-                try {
+                const shouldEnableE2EE = globalOptions.enableE2EE === true || String(process.env.ENABLE_E2EE || '').toLowerCase() === 'true';
+                if (!shouldEnableE2EE) {
+                    logger.Normal('[ FCA-E2EE ] • Đang tắt mặc định để giảm rủi ro checkpoint (đặt ENABLE_E2EE=true nếu cần chat mã hóa 1-1).');
+                } else try {
                     const { FBClient } = require('fb-messenger-e2ee');
                     const targetUid = String(ctx.userID || "default");
                     const dbDir = join(BOT_ROOT, 'Horizon_Database', targetUid);
@@ -1210,7 +1263,12 @@ try {
                                 return utils.getAppState(ctx.jar, false);
                             },
                             httpPost: function(postUrl, formObj, customHdr, cb, notAPI) {
-                                const reqPromise = notAPI
+                                if (typeof customHdr === "function") {
+                                    cb = customHdr;
+                                    customHdr = {};
+                                }
+                                const useRawPost = Boolean(notAPI) || !defaultFuncs || typeof defaultFuncs.post !== "function";
+                                const reqPromise = useRawPost
                                     ? utils.post(postUrl, ctx.jar, formObj || {}, ctx.globalOptions, ctx, customHdr || {})
                                     : defaultFuncs.post(postUrl, ctx.jar, formObj || {}, ctx, customHdr || {});
                                 return Promise.resolve(reqPromise).then(function(resData) {

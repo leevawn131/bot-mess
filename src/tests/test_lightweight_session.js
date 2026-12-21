@@ -20,6 +20,7 @@ const {
 const {
   encryptFacebookPassword,
   extractOfflineBraveCookiesAsync,
+  extractEncryptionConfig,
   detectSecurityBlock,
   probeAndRefreshAppState,
   httpReLoginWith2FA,
@@ -178,7 +179,13 @@ async function testDeviceVaultAndCircuitBreaker(tmpDir) {
   assert.strictEqual(gate.allowed, false, "Phải chặn gọi HTTP Re-Login lần 2 trong thời gian cooldown");
   assert.ok(gate.remainMs > 0);
 
-  console.log("[PASS] 3. deviceVault bảo tồn datr/sb & Circuit Breaker cooldown");
+  // MQTT GUID phải cố định giữa các lần gọi / restart
+  const guid1 = deviceVault.getOrCreateMqttGuid(prof, vaultPath);
+  const guid2 = deviceVault.getOrCreateMqttGuid(prof, vaultPath);
+  assert.ok(/^[0-9a-f-]{32,40}$/i.test(guid1), "mqttGuid phải là UUID hợp lệ");
+  assert.strictEqual(guid1, guid2, "mqttGuid không được đổi ngẫu nhiên giữa các lần gọi");
+
+  console.log("[PASS] 3. deviceVault bảo tồn datr/sb, cố định mqttGuid & Circuit Breaker cooldown");
 }
 
 async function testOfflineBraveSqliteAsync(tmpDir) {
@@ -276,6 +283,8 @@ async function testSecurityClassificationAndMockProbe(tmpDir) {
 
   assert.strictEqual(probeRes.ok, true, "Phải tự gỡ soft-checkpoint 601051028565049 và lấy lại xs mới");
   assert.strictEqual(probeRes.appState.find((c) => c.key === "xs")?.value, "refreshed_xs_token_ok");
+  assert.strictEqual(probeRes.fb_dtsg, "NAf_dtsg_mock_token", "probeAndRefreshAppState phải trả về fb_dtsg mới");
+  assert.ok(typeof probeRes.jazoest === "string" && /^\d+$/.test(probeRes.jazoest), "probeAndRefreshAppState phải trả về jazoest hợp lệ");
 
   // Kiểm tra impit real init + đo RSS RAM
   const tlsClient = createFbTlsClient();
@@ -303,6 +312,29 @@ async function testSecurityClassificationAndMockProbe(tmpDir) {
   assert.ok(Number(rssMB) < 120, `RSS quá cao: ${rssMB} MB`);
 }
 
+function testEncryptionConfigParsing() {
+  const fbPub = "45b5d6d3ec2a4d9f742e9d4d272314f56cb112a3d9432fba0a5f2e3cc7997354";
+  const igPub = "a3167b5289e2b0e5274c6c2dfbc8f7830695320213b14aa165fd77a28d8daf2a";
+
+  // 1. CAA Feta Login HTML có cả InstagramPasswordEncryption phía trước -> phải lấy đúng key 38 của Facebook
+  const caaHtml =
+    `["InstagramPasswordEncryption",[],{"key_id":"22","public_key":"${igPub}","version":"10"},7339]` +
+    `"caa_password_encryption_data":{"encryption_data":{"key_id":38,"public_key":"${fbPub}"}}`;
+  const caaParsed = extractEncryptionConfig(caaHtml);
+  assert.deepStrictEqual(caaParsed, { keyId: 38, publicKey: fbPub }, "Phải trích đúng key_id CAA Facebook và bỏ qua Instagram");
+
+  // 2. Classic camelCase HTML vẫn phải chạy đúng
+  const classicHtml = `{"keyId":124,"publicKey":"${fbPub}"}`;
+  const classicParsed = extractEncryptionConfig(classicHtml);
+  assert.deepStrictEqual(classicParsed, { keyId: 124, publicKey: fbPub });
+
+  // 3. HTML chỉ có InstagramPasswordEncryption mà không có block Facebook -> phải trả null
+  const onlyIgHtml = `["InstagramPasswordEncryption",[],{"key_id":"22","public_key":"${igPub}","version":"10"}]`;
+  assert.strictEqual(extractEncryptionConfig(onlyIgHtml), null, "Không được nhận nhầm key Instagram thành key Facebook");
+
+  console.log("[PASS] 6. extractEncryptionConfig (Classic camelCase + CAA Feta snake_case, bỏ qua Instagram)");
+}
+
 async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "botmess-light-test-"));
   try {
@@ -311,6 +343,7 @@ async function main() {
     await testDeviceVaultAndCircuitBreaker(tmpDir);
     await testOfflineBraveSqliteAsync(tmpDir);
     await testSecurityClassificationAndMockProbe(tmpDir);
+    testEncryptionConfigParsing();
     console.log("\nALL LIGHTWEIGHT SESSION TESTS PASSED!");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

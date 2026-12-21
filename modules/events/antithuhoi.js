@@ -121,6 +121,25 @@ async function resolveSenderName(
   return fallbackName;
 }
 
+function summarizeAttachments(event) {
+  if (event && typeof event.forcedFetchSummary === "string" && event.forcedFetchSummary.trim()) {
+    return event.forcedFetchSummary.trim();
+  }
+  const list = Array.isArray(event?.attachments) ? event.attachments : [];
+  if (list.length === 0) return "";
+  const first = list[0] || {};
+  const type = String(first.type || "").toLowerCase();
+  if (type === "view_once" || first.isViewOnce) return "Đã gửi ảnh/video xem 1 lần";
+  if (type === "unsupported_xma" || first.isUnsupported) return "Đã gửi thẻ tin nhắn mobile";
+  if (type === "photo" || type === "animated_image") return list.length > 1 ? `Đã gửi ${list.length} ảnh` : "Đã gửi ảnh";
+  if (type === "video") return "Đã gửi video";
+  if (type === "audio") return "Đã gửi tin nhắn thoại";
+  if (type === "sticker") return "Đã gửi nhãn dán (sticker)";
+  if (type === "share") return first.title ? `Đã gửi chia sẻ: ${first.title}` : "Đã gửi liên kết/chia sẻ";
+  if (type === "file") return "Đã gửi tệp tin";
+  return "";
+}
+
 async function appendMessageSnapshot(api, event) {
   if (!event.threadID || !event.messageID) return;
 
@@ -131,6 +150,7 @@ async function appendMessageSnapshot(api, event) {
   const body = String(event.body || "").trim();
   const attachments = Array.isArray(event.attachments) ? event.attachments.length : 0;
   if (!body && attachments === 0) return;
+  const attachmentSummary = summarizeAttachments(event);
 
   const messages = getSavedMessages(event.threadID);
   const senderName = await resolveSenderName(
@@ -147,6 +167,7 @@ async function appendMessageSnapshot(api, event) {
     body,
     timestamp: Number(event.timestamp) || Date.now(),
     attachments,
+    attachmentSummary,
   });
 
   while (messages.length > MESSAGE_LIMIT) {
@@ -223,16 +244,21 @@ module.exports = {
           senderID,
           fallbackName,
         );
+        const hasBody = Boolean(deletedMsg.body && String(deletedMsg.body).trim());
+        const summaryLabel = deletedMsg.attachmentSummary ? String(deletedMsg.attachmentSummary).trim() : "";
+        const contentDisplay = hasBody
+          ? `"${deletedMsg.body}"`
+          : (summaryLabel ? `[${summaryLabel}]` : `""`);
         const attachmentText =
-          deletedMsg.attachments > 0
-            ? `\n📎 Kèm ${deletedMsg.attachments} tệp đính kèm`
+          deletedMsg.attachments > 0 && (hasBody || !summaryLabel)
+            ? `\n📎 Kèm ${deletedMsg.attachments} tệp đính kèm${summaryLabel ? ` (${summaryLabel})` : ""}`
             : "";
 
         const noticeMsg =
           `🚨 TIN NHẮN BỊ GỠ!\n\n` +
           `👤 Người gửi: ${senderName}\n` +
           `🕒 Thời gian gỡ: ${timeDelete}\n` +
-          `📝 Nội dung: "${deletedMsg.body}"${attachmentText}`;
+          `📝 Nội dung: ${contentDisplay}${attachmentText}`;
 
         api.sendMessage(noticeMsg, event.threadID);
         console.log(`✅ [ANTITHUHOI] Đã nhắc lại tin nhắn bị gỡ`);

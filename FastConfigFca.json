@@ -29,7 +29,7 @@
 	},
 	"AntiGetInfo": {
 		"Database_Type": "default",
-		"AntiGetThreadInfo": false,
+		"AntiGetThreadInfo": true,
 		"AntiGetUserInfo": true
 	},
 	"Stable_Version": {

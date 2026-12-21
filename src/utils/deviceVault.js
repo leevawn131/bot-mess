@@ -2,6 +2,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const { threadId } = require("worker_threads");
 
 const BOT_ROOT = path.resolve(__dirname, "../..");
@@ -95,11 +96,44 @@ function createDefaultEntry() {
     wd: "1440x900",
     locale: "vi_VN",
     userAgent: DEFAULT_LINUX_CHROME_UA,
+    mqttGuid: "",
     uid: null,
     lastHttpLoginAt: 0,
     lastLoginOutcome: null,
     updatedAt: null,
   };
+}
+
+/**
+ * Generates or returns a stable per-profile UUID v4 for MQTT `cid` / `d` device identity
+ * so restarts and reconnects never rotate the device GUID on Facebook MQTT.
+ * @param {string} profileName
+ * @param {string} [vaultPath]
+ * @returns {string}
+ */
+function getOrCreateMqttGuid(profileName, vaultPath) {
+  const key = normalizeProfileName(profileName);
+  const vault = loadVault(vaultPath);
+  const existing = vault[key] && typeof vault[key] === "object" ? vault[key] : null;
+  if (existing && typeof existing.mqttGuid === "string" && /^[0-9a-f-]{32,40}$/i.test(existing.mqttGuid.trim())) {
+    return existing.mqttGuid.trim();
+  }
+  const guid = typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+        const r = crypto.randomBytes(1)[0] % 16;
+        const v = c === "x" ? r : (r & 0x3) | 0x8;
+        return v.toString(16);
+      });
+  const entry = {
+    ...createDefaultEntry(),
+    ...(existing || {}),
+    mqttGuid: guid,
+    updatedAt: new Date().toISOString(),
+  };
+  vault[key] = entry;
+  saveVaultAtomic(vault, vaultPath);
+  return guid;
 }
 
 /**
@@ -251,6 +285,7 @@ module.exports = {
   loadVault,
   saveVaultAtomic,
   getProfileFingerprint,
+  getOrCreateMqttGuid,
   harvestDeviceCookies,
   buildSeedCookiesForLogin,
   canAttemptHttpLogin,

@@ -12,6 +12,7 @@ const { parseMoneyAmount } = require("../../utils/parseMoney");
 const prefix = process.env.BOT_PREFIX || "!";
 
 const TAX_RATE = 0.05;
+const VIP_REFUND_RATE = 0.05;
 const AUTO_CLOSE_MS = 3 * 60 * 1000;
 
 // Biến lưu trữ phiên (RAM)
@@ -29,6 +30,18 @@ const listBaucua = [
   { name: "ga", icon: "🐓" },
   { name: "nai", icon: "🦌" },
 ];
+
+function isVipActive(vipUntil, now = new Date()) {
+  if (!vipUntil) return false;
+  const expireDate = new Date(vipUntil);
+  return !Number.isNaN(expireDate.getTime()) && expireDate > now;
+}
+
+function calculateVipRefund(betAmount) {
+  const grossRefund = Math.floor(betAmount * VIP_REFUND_RATE);
+  const refundTax = Math.floor(grossRefund * TAX_RATE);
+  return Math.max(0, grossRefund - refundTax);
+}
 
 function getDBConfig() {
   try {
@@ -114,6 +127,13 @@ async function finalizeBaucuaSession({
     for (const p of players) {
       totalBet += p.amount;
 
+      // Kiểm tra trạng thái VIP trực tiếp từ DB (đồng bộ với lệnh taixiu)
+      const [userCheck] = await connection.execute(
+        "SELECT vip_until FROM messenger_users WHERE thread_id = ? AND psid = ?",
+        [key, p.id],
+      );
+      const hasVIP = isVipActive(userCheck[0]?.vip_until);
+
       const matchCount = resultNames.filter((name) => name === p.choice).length;
 
       if (matchCount > 0) {
@@ -130,7 +150,23 @@ async function finalizeBaucuaSession({
         );
         msg += `🟢 ${p.name}: ${p.choice.toUpperCase()} x${matchCount} (+${netProfit.toLocaleString('vi-VN')})\n`;
       } else {
-        msg += `🔴 ${p.name}: ${p.choice.toUpperCase()} (-${p.amount.toLocaleString('vi-VN')})\n`;
+        // Thua: VIP hoàn 5% (trừ 5% thuế hoàn tương tự lệnh taixiu)
+        let refund = 0;
+        if (hasVIP) {
+          refund = calculateVipRefund(p.amount);
+          if (refund > 0) {
+            await connection.execute(
+              "UPDATE messenger_users SET credits = credits + ? WHERE thread_id = ? AND psid = ?",
+              [refund, key, p.id],
+            );
+            totalPay += refund;
+          }
+        }
+        const refundInfo =
+          hasVIP && refund > 0
+            ? ` (👑 VIP +${refund.toLocaleString('vi-VN')})`
+            : "";
+        msg += `🔴 ${p.name}: ${p.choice.toUpperCase()} (-${p.amount.toLocaleString('vi-VN')})${refundInfo}\n`;
       }
     }
 
@@ -198,7 +234,7 @@ function scheduleBaucuaAutoClose({ api, threadID, config }) {
 module.exports = {
   name: "baucua",
   description: "Bầu Cua",
-  usage: `\n${prefix}baucua → Mở sòng Bầu Cua mới\n${prefix}baucua xoc → Lắc đĩa kết thúc phiên (chủ sòng)\n━━━━━━━━━━━━━\n🎲 Cược: Reply tin nhắn sòng + [bầu/cua/tôm/cá/gà/nai] [số_tiền]\n💰 Thuế thắng: 5% | Tự đóng sau 3 phút\n💡 Ví dụ: reply → cua 30000`,
+  usage: `\n${prefix}baucua → Mở sòng Bầu Cua mới\n${prefix}baucua xoc → Lắc đĩa kết thúc phiên (chủ sòng)\n━━━━━━━━━━━━━\n🎲 Cược: Reply tin nhắn sòng + [bầu/cua/tôm/cá/gà/nai] [số_tiền]\n💰 Thuế thắng: 5% | 👑 VIP thua hoàn 5% | Tự đóng sau 3 phút\n💡 Ví dụ: reply → cua 30000`,
 
   execute: async ({ api, event, args, config }) => {
     const prefix = config?.prefix || "!";
@@ -275,7 +311,7 @@ module.exports = {
     }
   },
 
-  handleReply: async ({ api, event }) => {
+  handleReply: async ({ api, event, config }) => {
     const threadID = String(event.threadID);
     const senderID = String(event.senderID);
     const { body, messageReply, messageID } = event;
@@ -315,7 +351,7 @@ module.exports = {
       connection = await getConnection();
 
       const [rows] = await connection.execute(
-        "SELECT credits, name FROM messenger_users WHERE thread_id = ? AND psid = ?",
+        "SELECT credits, name, vip_until FROM messenger_users WHERE thread_id = ? AND psid = ?",
         [String(threadID), senderID],
       );
       if (rows.length === 0)
@@ -327,6 +363,7 @@ module.exports = {
 
       const userBalance = parseInt(rows[0].credits);
       const userName = rows[0].name;
+      const hasVIP = isVipActive(rows[0].vip_until);
 
       let betAmount = 0;
       if (amountStr === "all" || amountStr === "tat") {
@@ -423,9 +460,11 @@ module.exports = {
         name: userName,
         choice: choice,
         amount: betAmount,
+        hasVIP: hasVIP,
       };
 
-      api.setMessageReaction("✅", messageID, () => {}, true);
+      const reactionMsg = hasVIP ? "👑" : "✅";
+      api.setMessageReaction(reactionMsg, messageID, () => {}, true);
 
       if (minigameState.locked) {
         api.sendMessage(minigameState.message, threadID, messageID);

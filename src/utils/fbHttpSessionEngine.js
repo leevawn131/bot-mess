@@ -521,6 +521,8 @@ async function probeAndRefreshAppState(profileName, candidateCookies = null, opt
       status: "alive",
       uid,
       appState,
+      fb_dtsg: tokens.fb_dtsg || null,
+      jazoest: tokens.jazoest || null,
       url: res.url,
     };
   }
@@ -535,13 +537,56 @@ async function probeAndRefreshAppState(profileName, candidateCookies = null, opt
 
 function extractEncryptionConfig(html) {
   const body = String(html || "");
-  const m1 = body.match(/"keyId"\s*:\s*(\d+)[^}]{0,120}"publicKey"\s*:\s*"([0-9a-fA-F]{64})"/);
+
+  // 1. Classic Facebook Web Login encryption config (camelCase)
+  const m1 = body.match(/"keyId"\s*:\s*"?(\d+)"?[^}]{0,120}"publicKey"\s*:\s*"([0-9a-fA-F]{64})"/);
   if (m1) return { keyId: parseInt(m1[1], 10), publicKey: m1[2] };
 
-  const m2 = body.match(/"publicKey"\s*:\s*"([0-9a-fA-F]{64})"[^}]{0,120}"keyId"\s*:\s*(\d+)/);
+  const m2 = body.match(/"publicKey"\s*:\s*"([0-9a-fA-F]{64})"[^}]{0,120}"keyId"\s*:\s*"?(\d+)"?/);
   if (m2) return { keyId: parseInt(m2[2], 10), publicKey: m2[1] };
 
+  // 2. Facebook CAA Feta / Comet Login encryption config (snake_case)
+  // Scoped strictly to Facebook CAA blocks so InstagramPasswordEncryption is never picked by mistake.
+  const caa1 = body.match(
+    /"(?:caa_password_encryption_data|password_encryption)"\s*:\s*\{\s*"encryption_data"\s*:\s*\{[^}]{0,160}"key_id"\s*:\s*"?(\d+)"?[^}]{0,120}"public_key"\s*:\s*"([0-9a-fA-F]{64})"/
+  );
+  if (caa1) return { keyId: parseInt(caa1[1], 10), publicKey: caa1[2] };
+
+  const caa2 = body.match(
+    /"(?:caa_password_encryption_data|password_encryption)"\s*:\s*\{\s*"encryption_data"\s*:\s*\{[^}]{0,160}"public_key"\s*:\s*"([0-9a-fA-F]{64})"[^}]{0,120}"key_id"\s*:\s*"?(\d+)"?/
+  );
+  if (caa2) return { keyId: parseInt(caa2[2], 10), publicKey: caa2[1] };
+
   return null;
+}
+
+/**
+ * Checks whether a local Chromium/Brave SQLite Cookies DB exists for the given profile.
+ * Helps avoid spawning redundant child processes on headless VPS servers with no Brave installed.
+ */
+function hasLocalBraveCookieDb(profileName) {
+  const prof = String(profileName || "Default").trim() || "Default";
+  const home = os.homedir();
+  const baseDirs = [];
+  if (process.env.CHROME_PROFILE_PATH) baseDirs.push(path.resolve(process.env.CHROME_PROFILE_PATH));
+  if (process.platform === "win32") {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    baseDirs.push(path.join(localAppData, "BraveSoftware", "Brave-Browser", "User Data"));
+  } else if (process.platform === "darwin") {
+    baseDirs.push(path.join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser"));
+  } else {
+    baseDirs.push(path.join(home, ".config", "BraveSoftware", "Brave-Browser"));
+  }
+
+  for (const dir of baseDirs) {
+    if (
+      fs.existsSync(path.join(dir, prof, "Cookies")) ||
+      fs.existsSync(path.join(dir, prof, "Network", "Cookies"))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function extractJsCookiesFromHtml(html, jar) {
@@ -817,6 +862,8 @@ module.exports = {
   encryptFacebookPassword,
   decryptBraveCookieValue,
   extractOfflineBraveCookiesAsync,
+  extractEncryptionConfig,
+  hasLocalBraveCookieDb,
   extractHiddenTokens,
   detectSecurityBlock,
   solveScrapingWarning601,

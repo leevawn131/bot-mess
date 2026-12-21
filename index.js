@@ -529,7 +529,9 @@ const fcaOptions = {
   autoReconnect: config.fca?.autoReconnect ?? true, // Cho phép FCA tự kết nối lại MQTT khi mạng lắc nhẹ
   updatePresence: config.fca?.updatePresence ?? false,
   autoMarkDelivery: config.fca?.autoMarkDelivery ?? false,
-  autoMarkRead: config.fca?.autoMarkRead ?? true,
+  // Tắt autoMarkRead mặc định để tránh bắn hàng trăm request "đã xem" tức thì (<50ms) gây checkpoint
+  autoMarkRead: String(process.env.FORCE_AUTO_MARK_READ || "").toLowerCase() === "true",
+  enableE2EE: String(process.env.ENABLE_E2EE || "").toLowerCase() === "true",
   forceLogin: config.fca?.forceLogin ?? false,
   emitReady: config.fca?.emitReady ?? false,
   listenTyping: config.fca?.listenTyping ?? false,
@@ -902,12 +904,19 @@ if (isMainThread) {
   for (const c of clusters) {
     if (c.enabled !== false && c.status !== 'paused') {
       const clusterIdToRun = c.cluster_id;
-      const profileNameToRun = c.active_profile;
       const curDelay = spawnDelayMs;
       pendingSpawns.add(clusterIdToRun);
       setTimeout(() => {
         pendingSpawns.delete(clusterIdToRun);
-        spawnWorkerForCluster(clusterIdToRun, profileNameToRun);
+        // Đọc lại active_profile mới nhất phòng trường hợp checkAndRotateClusters() vừa xoay ca trước khi timer chạy
+        accountProfilesManager.loadConfig();
+        const latestCluster = (accountProfilesManager.config.clusters || []).find(
+          (item) => item.cluster_id === clusterIdToRun
+        );
+        if (!latestCluster || latestCluster.enabled === false || latestCluster.status === 'paused' || latestCluster.status === 'disabled') {
+          return;
+        }
+        spawnWorkerForCluster(clusterIdToRun, latestCluster.active_profile || c.active_profile);
       }, curDelay);
       const jitter = Math.floor(Math.random() * 1500);
       spawnDelayMs += 3500 + jitter;
@@ -1028,7 +1037,19 @@ function formatCheckpointAlert({ failedProfile, failedUid, failedName, clusterId
   return msg;
 }
 
+const CHECKPOINT_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
+const lastCheckpointAlertSent = new Map();
+let missingAppstateRetryCount = 0;
+
 const sendCheckpointAlert = (info) => {
+  const dedupeKey = `${info.clusterId || 1}:${info.failedProfile || 'unknown'}:${info.newProfile || 'none'}`;
+  const now = Date.now();
+  const lastSentAt = lastCheckpointAlertSent.get(dedupeKey) || 0;
+  if (now - lastSentAt < CHECKPOINT_ALERT_COOLDOWN_MS) {
+    return;
+  }
+  lastCheckpointAlertSent.set(dedupeKey, now);
+
   const alertBody = formatCheckpointAlert(info);
   if (!isMainThread && parentPort) {
     try {
@@ -1131,21 +1152,61 @@ const attemptLogin = () => {
 
   if (missingProfilesList.length > 0) {
     const targetProfile = missingProfilesList[0];
+    const loginGate = deviceVault.canAttemptHttpLogin(targetProfile);
+    const hasLocalBrave = fbHttpSessionEngine.hasLocalBraveCookieDb(targetProfile);
+
+    // Kiểm tra xem có acc dự phòng nào trong cùng cụm đã có sẵn file appstate trên ổ cứng chưa
+    let reserveHasFile = false;
+    try {
+      accountProfilesManager.loadConfig();
+      const myClusterId = !isMainThread && workerData?.clusterId ? workerData.clusterId : 1;
+      const myCluster = (accountProfilesManager.config.clusters || []).find(
+        (c) => c.cluster_id === myClusterId || (c.profiles && c.profiles.includes(targetProfile))
+      );
+      if (myCluster && Array.isArray(myCluster.profiles)) {
+        reserveHasFile = myCluster.profiles.some(
+          (p) => p !== targetProfile && accountProfilesManager.hasAppstateFile(p)
+        );
+      }
+    } catch (_) {}
+
+    // Nếu HTTP Login đang cooldown, không có Brave local và cũng không có acc dự phòng có sẵn file appstate -> chờ nhẹ nhàng, không spawn process liên tục
+    if (!loginGate.allowed && !hasLocalBrave && !reserveHasFile) {
+      missingAppstateRetryCount++;
+      const waitMs = Math.min(60000, 15000 * Math.pow(2, Math.min(missingAppstateRetryCount - 1, 2)));
+      const remainMin = Math.ceil((loginGate.remainMs || 0) / 60000);
+      scheduleLoginRetry(
+        `chờ file appstate_${targetProfile}.json mới (HTTP Login đang cooldown ${remainMin} phút, không spam extractor)`,
+        waitMs
+      );
+      return;
+    }
+
     console.log(`⚠️ Profile "${targetProfile}" chưa có appstate hợp lệ. Đang khởi chạy tiến trình khôi phục nhẹ qua HTTP/TLS (--http-only)...`);
     runAutoExtractor(targetProfile).then(async (success) => {
       if (!success) {
         const rotated = await handleProfileCheckpointAndRotate(targetProfile);
         if (!rotated) {
-          scheduleLoginRetry(`chờ cập nhật appstate mới (chạy node export-appstate.js "${targetProfile}" --gui nếu cần đăng nhập tay) cho ${targetProfile}`, 15000);
+          missingAppstateRetryCount++;
+          const backoffMs = Math.min(120000, 15000 * Math.pow(2, Math.min(missingAppstateRetryCount - 1, 3)));
+          scheduleLoginRetry(
+            `chờ cập nhật appstate mới (chạy node export-appstate.js "${targetProfile}" --gui nếu cần đăng nhập tay) cho ${targetProfile}`,
+            backoffMs
+          );
         }
         return;
       }
+      missingAppstateRetryCount = 0;
       scheduleLoginRetry(`đang nạp appstate mới cho ${targetProfile}`, 3000);
     }).catch(() => {
-      scheduleLoginRetry(`lỗi trình lấy cookie cho ${targetProfile}`, 15000);
+      missingAppstateRetryCount++;
+      const backoffMs = Math.min(120000, 15000 * Math.pow(2, Math.min(missingAppstateRetryCount - 1, 3)));
+      scheduleLoginRetry(`lỗi trình lấy cookie cho ${targetProfile}`, backoffMs);
     });
     return;
   }
+
+  missingAppstateRetryCount = 0;
 
   if (credentialList.length === 0) {
     scheduleLoginRetry("thiếu appstate.json hợp lệ", RETRY_BASE_DELAY_MS);
@@ -1161,8 +1222,10 @@ const attemptLogin = () => {
       global.current_logging_profile = cred.profileName;
 
       const profileFp = deviceVault.getProfileFingerprint(cred.profileName);
+      const persistentMqttGuid = deviceVault.getOrCreateMqttGuid(cred.profileName);
       const profileFcaOptions = {
         ...fcaOptions,
+        mqttGuid: persistentMqttGuid,
         userAgent: config.fca?.userAgent || profileFp.userAgent || deviceVault.DEFAULT_LINUX_CHROME_UA,
       };
       deviceVault.harvestDeviceCookies(cred.profileName, cred.appState, {
@@ -1206,6 +1269,111 @@ const attemptLogin = () => {
 
           if (typeof api.setOptions === "function") {
             api.setOptions(profileFcaOptions);
+          }
+
+          // === BỘ GIÃN NHỊP GỬI TIN TỰ NHIÊN (ANTI-BURST / HUMANIZED SEND PACER) ===
+          // Xếp hàng FIFO và chèn jitter 750ms–1450ms giữa các lần gửi liên tiếp (hoặc 250ms–500ms khi rảnh)
+          // để tránh pattern gửi tức thì <50ms / burst nhiều nhóm đồng thời gây checkpoint 282.
+          if (api && !api.__outboundPacerInstalled) {
+            api.__outboundPacerInstalled = true;
+            let outboundQueueTail = Promise.resolve();
+            let lastOutboundSentAt = 0;
+
+            const scheduleOutboundSend = (executorFn) => {
+              const runTask = async () => {
+                const now = Date.now();
+                const minGapMs = 750 + Math.floor(Math.random() * 700); // 750ms - 1449ms
+                const elapsed = now - lastOutboundSentAt;
+                let waitMs = 0;
+                if (lastOutboundSentAt > 0 && elapsed < minGapMs) {
+                  waitMs = minGapMs - elapsed;
+                } else {
+                  waitMs = 250 + Math.floor(Math.random() * 250); // 250ms - 499ms phản xạ tự nhiên
+                }
+                if (waitMs > 0) {
+                  await sleepMs(waitMs);
+                }
+                lastOutboundSentAt = Date.now();
+                return await executorFn();
+              };
+
+              const next = outboundQueueTail.then(runTask, runTask);
+              outboundQueueTail = next.catch(() => {});
+              return next;
+            };
+
+            if (typeof api.sendMessage === "function") {
+              const origSendMessage = api.sendMessage.bind(api);
+              api.sendMessage = function (msg, threadID, callback, replyToMessage, isGroup) {
+                if (!callback && typeof threadID === "function") {
+                  return origSendMessage(msg, threadID);
+                }
+                if (!replyToMessage && typeof callback === "string") {
+                  replyToMessage = callback;
+                  callback = undefined;
+                }
+                const userCb = typeof callback === "function" ? callback : null;
+
+                return scheduleOutboundSend(() => new Promise((resolve, reject) => {
+                  let settled = false;
+                  const done = (err, info) => {
+                    if (settled) return;
+                    settled = true;
+                    if (userCb) {
+                      try { userCb(err, info); } catch (_) {}
+                      resolve(info);
+                    } else if (err) {
+                      reject(err);
+                    } else {
+                      resolve(info);
+                    }
+                  };
+                  try {
+                    const maybePromise = origSendMessage(msg, threadID, done, replyToMessage, isGroup);
+                    if (maybePromise && typeof maybePromise.catch === "function") {
+                      maybePromise.catch((pErr) => done(pErr));
+                    }
+                  } catch (syncErr) {
+                    done(syncErr);
+                  }
+                }));
+              };
+            }
+
+            if (typeof api.sendMessageEffect === "function") {
+              const origSendMessageEffect = api.sendMessageEffect.bind(api);
+              api.sendMessageEffect = function (msg, threadID, callback, replyToMessage, isGroup) {
+                if (!replyToMessage && typeof callback === "string") {
+                  replyToMessage = callback;
+                  callback = undefined;
+                }
+                const userCb = typeof callback === "function" ? callback : null;
+
+                return scheduleOutboundSend(() => new Promise((resolve, reject) => {
+                  let settled = false;
+                  const done = (err, info) => {
+                    if (settled) return;
+                    settled = true;
+                    if (userCb) {
+                      try { userCb(err, info); } catch (_) {}
+                      resolve(info);
+                    } else if (err) {
+                      reject(err);
+                    } else {
+                      resolve(info);
+                    }
+                  };
+                  try {
+                    const maybePromise = origSendMessageEffect(msg, threadID, done, replyToMessage, isGroup);
+                    if (maybePromise && typeof maybePromise.catch === "function") {
+                      maybePromise.catch((pErr) => done(pErr));
+                    }
+                  } catch (syncErr) {
+                    done(syncErr);
+                  }
+                }));
+              };
+            }
           }
 
           // === BỌC HÀM HỖ TRỢ E2EE (REACTION, TYPING INDICATOR, UNSEND) ===
@@ -1395,65 +1563,168 @@ const attemptLogin = () => {
           }
 
           // --- BẮT LỖI TÍNH NĂNG BỊ KHÓA HOẶC PHIÊN LỖI (ACTION BLOCKED 1390008 / BROWSER REOPEN REQUIRED 1357004) ---
+          let handlingSessionBlock = false;
+          const getLiveAppStateSafe = () => {
+            try {
+              if (typeof api.getAppState === "function") {
+                const live = api.getAppState(false);
+                if (Array.isArray(live) && live.length > 0 && typeof live[0] === "object") {
+                  return live;
+                }
+              }
+            } catch (_) {}
+            return null;
+          };
+
           const handleAccountBlocked = (err) => {
             const errStr = JSON.stringify(err || {}).toLowerCase() + " " + String(err || "").toLowerCase();
             const is1357004 = errStr.includes("1357004") || errStr.includes("đóng và mở lại cửa sổ trình duyệt") || (err && err.error === 1357004);
             const isBlocked = errStr.includes("1390008") || errStr.includes("bảo vệ cộng đồng khỏi spam") || errStr.includes("bị giới hạn tần suất") || (err && (err.error === 1390008 || err.blockedAction));
 
-            if (isBlocked || is1357004) {
-              if (is1357004) {
-                console.error(`\n[⚠️] TÀI KHOẢN (ID: ${botID}) GẶP LỖI PHIÊN XÁC MINH TRÌNH DUYỆT (Lỗi 1357004)!`);
-                console.error(`[🔄] Đang xóa session cũ và tự động xoay vòng sang Profile dự phòng...`);
-              } else {
-                console.error(`\n[🚫] TÀI KHOẢN (ID: ${botID}) ĐÃ BỊ FACEBOOK KHÓA TÍNH NĂNG GỬI TIN NHẮN (Lỗi 1390008)!`);
-                console.error(`[⏳] Tiến hành bỏ qua tài khoản này trong 1 tiếng và tự động xoay vòng sang Profile dự phòng...`);
-              }
+            if (!isBlocked && !is1357004) return false;
 
-              try {
-                const targetBlockedProfile = cred.profileName || global.current_logging_profile || "Default";
-                if (isBlocked) {
-                  const blockedPath = path.join(__dirname, 'runtime', 'blocked_accounts.json');
-                  let blockedData = {};
-                  if (fs.existsSync(blockedPath)) {
-                    try { blockedData = JSON.parse(fs.readFileSync(blockedPath, 'utf8')); } catch (e) { }
-                  }
-
-                  blockedData[targetBlockedProfile] = {
-                    blockedAt: Date.now(),
-                    unblockAt: Date.now() + (1 * 60 * 60 * 1000),
-                    botID: botID
-                  };
-                  fs.writeFileSync(blockedPath, JSON.stringify(blockedData, null, 2), 'utf8');
-                }
-
-                // Xóa file appstate của đúng Profile này để lần sau Playwright tự động quét lại cookie mới
-                const blockedProfileAppstate = path.join(__dirname, "runtime", "appstates", `appstate_${targetBlockedProfile}.json`);
-                try {
-                  if (fs.existsSync(blockedProfileAppstate)) fs.unlinkSync(blockedProfileAppstate);
-                } catch (e) {}
-              } catch (e) {
-                console.error("❌ Lỗi khi dọn dẹp session:", e);
-              }
-
-              // Xoay tua Profile ngay lập tức sang nick dự phòng trong Cụm
-              (async () => {
-                let rotated = false;
-                try {
-                  rotated = await handleProfileCheckpointAndRotate(cred.profileName, "Tài khoản bị Facebook khóa tính năng hoặc lỗi phiên trình duyệt (1390008 / 1357004)");
-                  console.log(`[🔄] Đã tự động xoay vòng active_profile Cụm ${currentClusterId} sang nick dự phòng do bị Facebook Block Action.`);
-                } catch (e) {
-                  console.error("❌ Lỗi khi xoay profile do block action:", e);
-                } finally {
-                  if (!rotated) {
-                    requestWorkerRestart(`xoay profile do block action cho ${cred.profileName}`);
-                  }
-                }
-              })();
-
+            const targetProfile = cred.profileName || global.current_logging_profile || "Default";
+            if (handlingSessionBlock || sessionRecoveryInFlight.has(targetProfile)) {
               return true;
             }
-            return false;
+            handlingSessionBlock = true;
+
+            if (is1357004) {
+              console.warn(`\n[🔄 1357004] Tài khoản "${targetProfile}" (ID: ${botID}) hết hạn fb_dtsg / phiên trình duyệt. Đang tự làm mới nóng qua HTTP/TLS (GIỮ NGUYÊN AppState)...`);
+              (async () => {
+                try {
+                  const liveCookies = getLiveAppStateSafe();
+                  const probe = await fbHttpSessionEngine.probeAndRefreshAppState(targetProfile, liveCookies);
+
+                  if (probe.ok && Array.isArray(probe.appState) && probe.appState.length > 0) {
+                    writeProfileAppstateAtomic(targetProfile, probe.appState);
+                    if (probe.fb_dtsg && typeof api.applyRefreshedSession === "function") {
+                      const syncInfo = api.applyRefreshedSession(probe.appState, probe.fb_dtsg, probe.jazoest);
+                      console.log(`[✅ 1357004] Đã làm mới nóng fb_dtsg & đồng bộ ${syncInfo.cookiesSynced} cookie cho "${targetProfile}" (không cần restart, không mất session)!`);
+                      return;
+                    }
+                    console.log(`[✅ 1357004] Đã làm mới file AppState cho "${targetProfile}" (thiếu fb_dtsg mới). Khởi động lại luồng để nạp phiên mới...`);
+                    requestWorkerRestart(`nạp lại phiên sau làm mới 1357004 cho ${targetProfile}`);
+                    return;
+                  }
+
+                  if (probe.status === "network_error") {
+                    console.warn(`[⚠️ 1357004] Lỗi mạng khi làm mới "${targetProfile}" (${probe.error || "unknown"}). Giữ nguyên AppState, thử lại ở request sau.`);
+                    return;
+                  }
+
+                  await recoverOrRefreshProfileSession(
+                    targetProfile,
+                    `Lỗi 1357004 -> xác nhận phiên ${probe.status || "expired"}`,
+                    { rotateOnFailure: true }
+                  );
+                } catch (refreshErr) {
+                  console.error(`❌ Lỗi khi tự làm mới nóng 1357004 cho "${targetProfile}":`, refreshErr.message);
+                } finally {
+                  handlingSessionBlock = false;
+                }
+              })();
+              return true;
+            }
+
+            // Nhánh 1390008 (block spam tạm 1 tiếng): TUYỆT ĐỐI KHÔNG xóa file appstate_<profile>.json
+            console.error(`\n[🚫 1390008] TÀI KHOẢN (ID: ${botID}) bị Facebook khóa tính năng tạm thời 1 tiếng!`);
+            try {
+              const blockedPath = path.resolve(__dirname, "runtime", "blocked_accounts.json");
+              let blockedData = {};
+              if (fs.existsSync(blockedPath)) {
+                try { blockedData = JSON.parse(fs.readFileSync(blockedPath, "utf8")); } catch (_) {}
+              }
+              blockedData[targetProfile] = {
+                blockedAt: Date.now(),
+                unblockAt: Date.now() + (1 * 60 * 60 * 1000),
+                botID: botID
+              };
+              const blockedDir = path.dirname(blockedPath);
+              if (!fs.existsSync(blockedDir)) fs.mkdirSync(blockedDir, { recursive: true });
+              fs.writeFileSync(blockedPath, JSON.stringify(blockedData, null, 2), "utf8");
+            } catch (e) {
+              console.error("❌ Lỗi khi ghi blocked_accounts.json:", e.message);
+            }
+
+            (async () => {
+              let hasReserveProfile = false;
+              try {
+                accountProfilesManager.loadConfig();
+                const cluster = (accountProfilesManager.config?.clusters || []).find(
+                  (c) => c.cluster_id === currentClusterId || (Array.isArray(c.profiles) && c.profiles.includes(targetProfile))
+                );
+                if (cluster && Array.isArray(cluster.profiles)) {
+                  hasReserveProfile = cluster.profiles.some(
+                    (p) => p !== targetProfile && !accountProfilesManager.isProfileBlocked(p) && !accountProfilesManager.isProfileCheckpointed(p)
+                  );
+                }
+
+                if (hasReserveProfile) {
+                  console.log(`[🔄 1390008] Giữ nguyên AppState "${targetProfile}" và xoay sang nick dự phòng trong Cụm ${currentClusterId}...`);
+                  const rotated = await handleProfileCheckpointAndRotate(
+                    targetProfile,
+                    "Tài khoản bị Facebook khóa tính năng tạm thời 1 tiếng (1390008)"
+                  );
+                  if (!rotated) {
+                    console.warn(`[ℹ️ 1390008] Không xoay được sang nick dự phòng. Giữ nguyên AppState "${targetProfile}" và tạm nghỉ tránh spam.`);
+                  }
+                } else {
+                  console.warn(`[ℹ️ 1390008] Cụm ${currentClusterId} chỉ có 1 nick "${targetProfile}". Giữ nguyên AppState và tạm nghỉ 1 tiếng tránh spam (KHÔNG xóa session).`);
+                }
+              } catch (e) {
+                console.error("❌ Lỗi khi xử lý block 1390008:", e.message);
+              } finally {
+                handlingSessionBlock = false;
+              }
+            })();
+
+            return true;
           };
+
+          // --- TỰ GIA HẠN COOKIE & fb_dtsg ĐỊNH KỲ ~12 GIỜ (CHỐNG HẾT HẠN 1357004) ---
+          const SESSION_KEEPALIVE_INTERVAL_MS = 12 * 60 * 60 * 1000;
+          if (global._sessionKeepAliveTimer) {
+            clearTimeout(global._sessionKeepAliveTimer);
+            global._sessionKeepAliveTimer = null;
+          }
+          const keepAliveProfile = cred.profileName || global.current_logging_profile || "Default";
+          const scheduleSessionKeepAlive = () => {
+            const jitterMs = Math.floor(Math.random() * 15 * 60 * 1000);
+            global._sessionKeepAliveTimer = setTimeout(async () => {
+              let shouldReschedule = true;
+              try {
+                if (sessionRecoveryInFlight.has(keepAliveProfile) || handlingSessionBlock) {
+                  return;
+                }
+                const liveCookies = getLiveAppStateSafe();
+                const probe = await fbHttpSessionEngine.probeAndRefreshAppState(keepAliveProfile, liveCookies);
+                if (probe.ok && Array.isArray(probe.appState) && probe.appState.length > 0) {
+                  writeProfileAppstateAtomic(keepAliveProfile, probe.appState);
+                  if (typeof api.applyRefreshedSession === "function") {
+                    api.applyRefreshedSession(probe.appState, probe.fb_dtsg, probe.jazoest);
+                  }
+                  console.log(`[🔄 KEEP-ALIVE 12H] Đã tự làm mới AppState & fb_dtsg cho "${keepAliveProfile}"`);
+                } else if (probe.status === "checkpoint" || probe.status === "captcha") {
+                  shouldReschedule = false;
+                  await recoverOrRefreshProfileSession(
+                    keepAliveProfile,
+                    `Keep-alive 12h phát hiện ${probe.status}`,
+                    { rotateOnFailure: true }
+                  );
+                  return;
+                }
+              } catch (_) {
+                // Giữ nguyên session và thử lại ở chu kỳ tiếp theo
+              } finally {
+                if (shouldReschedule) scheduleSessionKeepAlive();
+              }
+            }, SESSION_KEEPALIVE_INTERVAL_MS + jitterMs);
+            if (typeof global._sessionKeepAliveTimer.unref === "function") {
+              global._sessionKeepAliveTimer.unref();
+            }
+          };
+          scheduleSessionKeepAlive();
 
           if (!global.knownGroupThreads) global.knownGroupThreads = new Set();
 
@@ -3120,17 +3391,26 @@ const attemptLogin = () => {
                               }
                               levelUpMsg += `===================`;
 
+                              const LEVEL_UP_EFFECTS = ["LOVE", "GIFTWRAP", "CELEBRATION", "FIRE"];
+                              const randomEffect = LEVEL_UP_EFFECTS[Math.floor(Math.random() * LEVEL_UP_EFFECTS.length)];
+                              const unsendDelayMs = 15000 + Math.floor(Math.random() * 15001); // Random 15s - 30s
+
                               const sendCb = (err, info) => {
                                 if (!err && info && info.messageID) {
                                   setTimeout(() => {
-                                    api.unsendMessage(info.messageID);
-                                  }, 30000);
+                                    try {
+                                      const maybePromise = api.unsendMessage(info.messageID, () => {});
+                                      if (maybePromise && typeof maybePromise.catch === "function") {
+                                        maybePromise.catch(() => {});
+                                      }
+                                    } catch (_) {}
+                                  }, unsendDelayMs);
                                 }
                               };
 
                               if (typeof api.sendMessageEffect === "function") {
                                 api.sendMessageEffect(
-                                  { body: levelUpMsg, effect: "FIRE" },
+                                  { body: levelUpMsg, effect: randomEffect },
                                   event.threadID,
                                   sendCb
                                 );
